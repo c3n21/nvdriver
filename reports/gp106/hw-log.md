@@ -36,3 +36,11 @@ Each entry is written before the run and completed after it.
 - Identity/NVML placeholders: name "NVIDIA Pascal GP10x", bus_width 4096, L2 6 MiB, clock 1582 / mem 1251 MHz reported, total mem 5.906 GB (stock 6.360 GB).
 - rmmod: "Module nvidia_rs is in use" after CUDA (upstream #491/#513).
 - Lab defect found: guest `panic_on_oops=1` is not a 7.3 boot parameter; replaced by `oops=panic` for later runs.
+
+## 2026-12-04T22:17:34+01:00 — ioctl transcript capture, stock then nvdriver (M2)
+- Purpose: record nvidia-smi -L, nvidia-smi and cuda_basic.py through tools/ioctl_capture's LD_PRELOAD shim in both arms, then diff with replay_diff.py.
+- nvdriver module: gp106/dev at 6f2636d9 (kernel-open/nvidia_rs.ko). Runs via tools/gp106/vfio-lab/run.sh (host checks before and after).
+- **Outcome [HW-own]:** both runs clean (host taint 14336 unchanged, GPU back on vfio-pci, host_after=ok).
+  Stock: smi_L 40, smi 99, cuda_basic 608 ioctls. nvdriver: 40 / 137 / 625. Golden transcript and diffs in
+  `m2-transcript/` (`replay_diff.py` step diff; `tools/ioctl_capture/payload_diff.py` reply-content diff:
+  32 of 88 common controls return different content).

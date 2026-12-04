@@ -11,6 +11,19 @@ run() { # run <name> <timeout_s> <cmd...>
     return $rc
 }
 
+capture() { # ioctl transcripts for tools/ioctl_capture/replay_diff.py
+    for w in smi_L smi cuda_basic; do
+        case $w in
+        smi_L) set -- nvidia-smi -L ;;
+        smi) set -- nvidia-smi ;;
+        cuda_basic) set -- python3 "$NV_CAPTURE_CUDA" ;;
+        esac
+        rm -f "$R/cap-$w.jsonl"
+        NV_CAPTURE_OUT="$R/cap-$w.jsonl" LD_PRELOAD="$NV_CAPTURE_SO" timeout 120 "$@" >"$R/cap-$w.out" 2>&1
+        log "capture $w rc=$? lines=$(wc -l <"$R/cap-$w.jsonl" 2>/dev/null)"
+    done
+}
+
 log "start arm=$LAB_ARM kernel=$(uname -r)"
 BDF=$(lspci -D -d 10de:1c03 | cut -d' ' -f1 | head -n1)
 [ -n "$BDF" ] || { log "no GP106 visible in guest"; exit 1; }
@@ -33,6 +46,7 @@ stock)
     run modprobe_uvm 60 modprobe nvidia-uvm
     nvidia-modprobe -c 0 -u >/dev/null 2>&1
     run smi_q 60 nvidia-smi -q
+    capture
     run smi_clocks 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE,SUPPORTED_CLOCKS
     run baseline 300 gp106_baseline 20
     run smi_after 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE
@@ -61,6 +75,7 @@ rust)
     echo live >/tmp/sys_module/nvidia_uvm/initstate
     mount --bind /tmp/sys_module /sys/module
     run smi_q 90 nvidia-smi -q
+    capture
     run baseline 300 gp106_baseline 20
     dmesg >"$R/dmesg-after-baseline.txt"
     umount /sys/module /proc/driver 2>/dev/null

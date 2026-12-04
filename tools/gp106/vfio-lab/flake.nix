@@ -36,6 +36,12 @@
             buildPhase = "nvcc -O2 -gencode arch=compute_61,code=sm_61 -o gp106_baseline $src";
             installPhase = "install -Dm755 gp106_baseline $out/bin/gp106_baseline";
           };
+          # LD_PRELOAD ioctl recorder (tools/ioctl_capture, docs/REPLAY_TESTING.md) and its CUDA workload.
+          capture = pkgs.runCommandCC "nv-ioctl-capture" { } ''
+            mkdir -p $out/lib $out/share
+            $CC -shared -fPIC -O1 -o $out/lib/nv_ioctl_capture.so ${../../ioctl_capture/nv_ioctl_capture.c} -ldl
+            cp ${../../ioctl_capture/cuda_basic.py} $out/share/cuda_basic.py
+          '';
           labScript = pkgs.writeShellScript "gp106-lab" (builtins.readFile ./guest-test.sh);
         in {
           system.name = "gp106-lab";
@@ -77,11 +83,13 @@
           systemd.services.gp106-lab = {
             wantedBy = [ "multi-user.target" ];
             after = [ "multi-user.target" "local-fs.target" ];
-            path = [ pkgs.pciutils pkgs.kmod pkgs.coreutils pkgs.gnugrep pkgs.gawk pkgs.util-linux pkgs.nvidia-modprobe baseline stock.bin ];
+            path = [ pkgs.pciutils pkgs.kmod pkgs.coreutils pkgs.gnugrep pkgs.gawk pkgs.util-linux pkgs.nvidia-modprobe baseline stock.bin pkgs.python3 ];
             environment = {
               LAB_ARM = arm;
               LAB_MODPARAMS = "";
               NV_LIB = "${stock}/lib";
+              NV_CAPTURE_SO = "${capture}/lib/nv_ioctl_capture.so";
+              NV_CAPTURE_CUDA = "${capture}/share/cuda_basic.py";
             };
             serviceConfig = { Type = "oneshot"; StandardOutput = "journal+console"; StandardError = "journal+console"; };
             script = ''

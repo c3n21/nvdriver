@@ -1,0 +1,91 @@
+=== smi_L
+smi_L: stock 40 steps, ours 40, divergences 4 (new 4, fixed 0)
+  NEW smi_L: missing in ours: alloc class=0xc639 status=0
+  NEW smi_L: missing in ours: alloc class=0xc640 status=0
+  NEW smi_L: extra in ours: control cmd=0x20800406 status=0
+  NEW smi_L: extra in ours: control cmd=0x20800406 status=0
+=== smi
+smi: stock 99 steps, ours 137, divergences 82 (new 82, fixed 0)
+  NEW smi: missing in ours: alloc class=0xc639 status=0
+  NEW smi: missing in ours: alloc class=0xc640 status=0
+  NEW smi: missing in ours: control cmd=0x80028e status=0
+  NEW smi: missing in ours: control cmd=0x800294 status=0
+  NEW smi: extra in ours: alloc class=0x73 status=86
+  NEW smi: missing in ours: control cmd=0x20810108 status=0
+  NEW smi: missing in ours: alloc class=0x73 status=0
+  NEW smi: missing in ours: control cmd=0x730102 status=0
+  NEW smi: missing in ours: control cmd=0x73010c status=0
+  NEW smi: missing in ours: control cmd=0x73010c status=0
+  NEW smi: missing in ours: control cmd=0x73010c status=0
+  NEW smi: missing in ours: control cmd=0x73010c status=0
+  NEW smi: extra in ours: control cmd=0x20810110 status=86
+  NEW smi: control cmd=0x20800157: stock status=86 size=0 ours status=0 size=0
+  NEW smi: control cmd=0x2080014b: stock status=87 size=5 ours status=0 size=5
+  NEW smi: control cmd=0x2080014b: stock status=87 size=5 ours status=0 size=5
+  NEW smi: extra in ours: control cmd=0x2080014b status=0
+  NEW smi: extra in ours: control cmd=0x20800133 status=0
+  NEW smi: extra in ours: control cmd=0x2080012f status=0
+  NEW smi: extra in ours: control cmd=0x20800102 status=0
+  NEW smi: extra in ours: control cmd=0x800292 status=0
+  NEW smi: extra in ours: control cmd=0x800292 status=0
+  NEW smi: extra in ours: alloc class=0xc3e1 status=0
+  NEW smi: extra in ours: control cmd=0xc3e10101 status=0
+  NEW smi: extra in ours: control cmd=0x20800137 status=0
+  NEW smi: extra in ours: control cmd=0x20800138 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x20800138 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+  NEW smi: extra in ours: control cmd=0x2080b402 status=0
+=== cuda_basic
+cuda_basic: stock 608 steps, ours 625, divergences 21 (new 21, fixed 0)
+  NEW cuda_basic: control cmd=0x2080012f: stock status=86 size=1464 ours status=0 size=1464
+  NEW cuda_basic: extra in ours: alloc class=0x90e6 status=0
+  NEW cuda_basic: extra in ours: control cmd=0xd01 status=0
+  NEW cuda_basic: extra in ours: ioctl node=ctl nr=78 status=ok
+  NEW cuda_basic: extra in ours: control cmd=0x90e60101 status=0
+  NEW cuda_basic: extra in ours: alloc class=0x503c status=0
+  NEW cuda_basic: extra in ours: control cmd=0x503c0102 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x2080012f status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x20801702 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x2080012f status=0
+  NEW cuda_basic: control cmd=0x2080200a: stock status=0 size=8 ours status=86 size=8
+  NEW cuda_basic: extra in ours: control cmd=0x503c0104 status=0
+  NEW cuda_basic: extra in ours: control cmd=0x503c0105 status=0
+  NEW cuda_basic: missing in ours: control cmd=0x2080200a status=0
