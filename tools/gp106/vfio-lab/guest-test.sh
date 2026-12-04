@@ -1,0 +1,76 @@
+# Runs inside the disposable guest as root (systemd oneshot). Every step has its own timeout and
+# writes to /results as it goes, so a hang or panic still leaves the earlier evidence on the host.
+set -u
+R=/results
+log() { echo "LAB $*" | tee -a "$R/lab.log"; }
+run() { # run <name> <timeout_s> <cmd...>
+    local name=$1 t=$2; shift 2
+    timeout "$t" "$@" >"$R/$name.txt" 2>&1
+    local rc=$?
+    log "step $name rc=$rc"
+    return $rc
+}
+
+log "start arm=$LAB_ARM kernel=$(uname -r)"
+BDF=$(lspci -D -d 10de:1c03 | cut -d' ' -f1 | head -n1)
+[ -n "$BDF" ] || { log "no GP106 visible in guest"; exit 1; }
+log "gpu $BDF"
+run lspci 20 lspci -nnvvv -s "$BDF"
+
+# VBIOS image as the option ROM BAR presents it, before any driver touches the GPU.
+S=/sys/bus/pci/devices/$BDF
+if echo 1 >"$S/rom" 2>/dev/null; then
+    timeout 20 cat "$S/rom" >"$R/vbios.rom" 2>"$R/vbios.err"; log "step vbios rc=$? bytes=$(stat -c %s "$R/vbios.rom" 2>/dev/null)"
+    echo 0 >"$S/rom"
+else
+    log "step vbios rc=rom-enable-failed"
+fi
+
+case "$LAB_ARM" in
+stock)
+    export LD_LIBRARY_PATH="$NV_LIB"
+    run modprobe 60 modprobe nvidia NVreg_EnableGpuFirmware=0 || { dmesg >"$R/dmesg.txt"; exit 1; }
+    run modprobe_uvm 60 modprobe nvidia-uvm
+    nvidia-modprobe -c 0 -u >/dev/null 2>&1
+    run smi_q 60 nvidia-smi -q
+    run smi_clocks 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE,SUPPORTED_CLOCKS
+    run baseline 300 gp106_baseline 20
+    run smi_after 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE
+    ;;
+rust)
+    # Same load and node layout as tools/vm/run_vfio_guest.py --driver rust.
+    export LD_LIBRARY_PATH="$NV_LIB"
+    sha256sum /nvdriver/nvidia_rs.ko >"$R/module.sha256"
+    run insmod 180 insmod /nvdriver/nvidia_rs.ko pci_target="$BDF" runtime_engines=1 driver_version=580.178.04 $LAB_MODPARAMS
+    rc=$?
+    dmesg >"$R/dmesg-after-insmod.txt"
+    [ $rc -eq 0 ] || { log "insmod failed"; exit 1; }
+    touch /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia0
+    mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl
+    mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm
+    mount --bind /dev/nvidia-rs-rmapi-gpu0 /dev/nvidia0
+    mkdir -p /dev/char && ln -sf ../nvidiactl /dev/char/195:255 && ln -sf ../nvidia0 /dev/char/195:0
+    if [ -e /dev/nvidia-rs-modeset ]; then
+        touch /dev/nvidia-modeset && mount --bind /dev/nvidia-rs-modeset /dev/nvidia-modeset
+    fi
+    mkdir -p /tmp/proc_driver/nvidia/gpus/"$BDF"
+    printf 'ModifyDeviceFiles: 0\nDeviceFileUID: 0\nDeviceFileGID: 0\nDeviceFileMode: 438\n' >/tmp/proc_driver/nvidia/params
+    mount --bind /tmp/proc_driver /proc/driver
+    mkdir -p /tmp/sys_module/nvidia /tmp/sys_module/nvidia_uvm
+    echo live >/tmp/sys_module/nvidia/initstate
+    echo live >/tmp/sys_module/nvidia_uvm/initstate
+    mount --bind /tmp/sys_module /sys/module
+    run smi_q 90 nvidia-smi -q
+    run baseline 300 gp106_baseline 20
+    dmesg >"$R/dmesg-after-baseline.txt"
+    umount /sys/module /proc/driver 2>/dev/null
+    umount /dev/nvidia0 /dev/nvidia-uvm /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null
+    echo "$BDF" >/sys/bus/pci/drivers/nvidia_rs/unbind 2>/dev/null
+    run rmmod 60 rmmod nvidia_rs
+    ;;
+*)
+    log "unknown arm $LAB_ARM"
+    ;;
+esac
+dmesg >"$R/dmesg.txt"
+log "done"

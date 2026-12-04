@@ -1,0 +1,38 @@
+# GP106 hardware run log (ciel, GTX 1060 0000:01:00.0)
+
+Each entry is written before the run and completed after it.
+
+## 2026-12-04T21:29:34+01:00 — stock 580.178.04 baseline in VFIO guest
+- Purpose: VBIOS dump, stock nvidia-smi/clock/PCIe facts, verified CUDA baseline (tools/gp106/vfio-lab, arm=stock).
+- Host before: taint=10240, GPU+audio on vfio-pci, no NVIDIA D-state tasks, no QEMU running.
+- Risk: VFIO bus reset of the slot at VM start/stop; host never loads nvidia. Outer timeout 600 s.
+- Results: /home/zhifan/nvdriver-ref/lab-results/20261204-212934-stock580178
+- **Outcome [HW-own, stock]:** clean. VM exit 0; host taint unchanged (10240); GPU+audio back on vfio-pci; VFIO reset done at start and stop (~1-2 s each); no AER messages.
+- VBIOS 86.06.0E.00.6D (128 KiB ROM BAR image, sha256 04a71d62…909a). Default/min/max power limit 180/80/200 W. Slowdown 99 C, shutdown 102 C. Idle P5 at 139/810 MHz, 11.8 W, 43 C.
+- Link: LnkCap 8 GT/s x16; idle LnkSta 2.5 GT/s (downgraded); nvidia-smi reports Gen3 x16 current.
+- gp106_baseline (CUDA 12.9 runtime, driver 13000, 20 reps, all results verified): max core 1809.5 MHz, mem 4004 MHz, 192-bit, 10 SMs,
+  h2d_pinned 6.098 GB/s, d2h_pinned 8.031 GB/s, d2d_memcpy 151.2 GB/s, kernel_copy 152.7 GB/s, fp32_fma 4803.7 GFLOPS, result ok.
+- Caveat: inside a q35 VFIO guest; the same harness will be used for nvdriver, so comparisons are like for like.
+
+## 2026-12-04T22:09:17+01:00 — first nvdriver run (gp106/dev + M1-T1) in VFIO guest
+- Purpose: does GP106 init reach golden-context completion and run verified CUDA? Compare with the stock baseline above.
+- Module: kernel-open/nvidia_rs.ko sha256 b1a222897065ff0e…, insmod pci_target=<guest bdf> runtime_engines=1 driver_version=580.178.04.
+- Gate: 36/36 (32 in the user's run; initramfs/guest/guest_iommu after the build_initramfs cp -f fix; live by the user, passed).
+- Host before: taint=14336 (O from the live step's insmod/rmmod), GPU+audio on vfio-pci, no NVIDIA D-state tasks, no QEMU.
+- Risk: guest-only driver; the guest panics on oops (panic_on_oops=1, panic=10). Outer timeout 900 s.
+- Results: /home/zhifan/nvdriver-ref/lab-results/20261204-220917-rust-m1t1
+
+## 2026-12-04T22:12:34+01:00 — A/B control: gp106/dev at 4e9b89ec WITHOUT M1-T1
+- Purpose: does the retail GTX 1060 reach golden context on plain #545 (+#541)? Separates the fix's effect from board differences.
+- Module sha256 b287193fc5f3039e…; same VM harness, now with guest oops=panic. Host before: taint=14336, GPU on vfio-pci, no QEMU.
+- Results: /home/zhifan/nvdriver-ref/lab-results/20261204-221234-rust-base545
+- **Outcome [HW-own]:** identical to the M1-T1 run: insmod ok, golden note 4c4700bd present, CUDA baseline verified (fp32 1510.3 GFLOPS, kernel_copy 16.48 GB/s, result ok), rmmod "in use". Host clean (taint 14336 unchanged, GPU back on vfio-pci).
+- **Conclusion:** the golden-context stall seen on P106-100 / Quadro P2200 does not reproduce on this retail GTX 1060 (no FECS boot interrupt: note 4c470224 absent in both runs). M1-T1 stays as a 580-parity change; it is not what made this card work.
+
+### Result of the first nvdriver run (M1-T1 build, recorded 2026-12-04 22:09)
+- **Outcome [HW-own]:** VM exit 0; host taint unchanged; GPU+audio back on vfio-pci.
+- insmod 0; golden-context completion note 4c4700bd 0x600; FECS boot interrupt did not fire (no 4c470224).
+- CUDA baseline verified (all checks ok): fp32 1510.6 GFLOPS (31 % of stock), kernel_copy 16.48 GB/s (11 %), d2d 16.53 GB/s (11 %), h2d 3.10 (51 %), d2h 3.16 GB/s (39 %).
+- Identity/NVML placeholders: name "NVIDIA Pascal GP10x", bus_width 4096, L2 6 MiB, clock 1582 / mem 1251 MHz reported, total mem 5.906 GB (stock 6.360 GB).
+- rmmod: "Module nvidia_rs is in use" after CUDA (upstream #491/#513).
+- Lab defect found: guest `panic_on_oops=1` is not a 7.3 boot parameter; replaced by `oops=panic` for later runs.

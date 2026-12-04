@@ -87,12 +87,21 @@ GTX 1060 6GB 10de:1c03, subsystem 1458:3716 (Gigabyte). PCIe link 8 GT/s x16 as 
   - `GoldenInit::program` (`gp107_gr.rs:194`) runs after `start_graphics_falcons` and never re-arms it.
   - The zcull loop is `0..8` (`gp107_gr.rs:448`).
 - **[hyp]** GTX 1070 and 1080 Ti pass with the same code, so the stall may only appear on some boards or timings. The retail GTX 1060 is untested.
+- **[D]/[E] REA of 580.178.04 (2026-12-04, [golden-context-rea.md](golden-context-rea.md)):**
+  - Nothing on 580's FECS-start or golden path writes `0x400500`.
+  - 580's GR stall service (`_nv033485rm` → `_nv032696rm`) clears `0x10001` on entry and sets it again on every exit (`_nv033529rm`).
+  - #545 acknowledges the GP106 FECS boot interrupt by hand, without that exit.
+  - 580's zcull writer `_nv033418rm` (HAL slot +0xea8) writes exactly four registers, `0x418980..0x41898c`. GP102, GP104, GP106 and GP107 all bind the same bodies for every slot involved; only GV100 differs.
+- **Implemented (M1-T1, offline-verified):**
+  - `nv_rs_core::gpu::gp10x_gr_parity` gives the FECS boot-interrupt acknowledge 580's service bracket and limits the zcull map to four registers, with 7 write-sequence tests.
+  - It runs only when the interrupt is pending, so GP104/GP107 behaviour is unchanged.
+  - Remaining parity items from the REA diff are deferred, so the first hardware run changes one variable class: missing wait-for-idle calls, FECS method 0x21 data `0x3fffffff`, the TPC +0x484 update, and dropping `0x40802c`/`0x419a3c`/`0x408840`.
 
 ## 7. Blockers needing a human
 
 | # | Blocker | Evidence | Minimum human action |
 |---|---|---|---|
-| B1 | **REA MCP tools are not connected in this environment.** AGENTS.md §1 forbids implementing driver logic (register sequences, RM controls, firmware protocols) that hasn't been derived from the 580 binaries with REA. | Only `anki` and `plane` MCP servers are configured. No `.mcp.json` in the repo | Connect the REA MCP server, **or** state explicitly that Nouveau/contributor-trace-derived fixes are acceptable on the Pascal path (which #332/#545 already rely on) |
+| B1 (resolved 2026-12-04) | **REA MCP tools are not connected in this environment.** AGENTS.md §1 forbids implementing driver logic (register sequences, RM controls, firmware protocols) that hasn't been derived from the 580 binaries with REA. | Only `anki` and `plane` MCP servers are configured. No `.mcp.json` in the repo | Connect the REA MCP server, **or** state explicitly that Nouveau/contributor-trace-derived fixes are acceptable on the Pascal path (which #332/#545 already rely on) |
 | B2 | Userspace version: the Nix store has NVIDIA 580.196.07; the project targets 580.178.04 | `/nix/store/*nvidia-x11-580.196.07*` | Decide whether to pin nixpkgs' NVIDIA package to 580.178.04 for the baseline |
 | B3 | Any hardware step (VBIOS read, stock baseline in a VFIO VM, first nvdriver load) | AGENTS.md §2 / mission §9 | Explicit approval per experiment |
 | B4 | Git identity is not configured on ciel; commits on this branch use environment variables | `git config user.email` empty | Optional: set an identity for this repo |
@@ -101,9 +110,9 @@ GTX 1060 6GB 10de:1c03, subsystem 1458:3716 (Gigabyte). PCIe link 8 GT/s x16 as 
 
 | M | Goal | Status | Next step |
 |---|---|---|---|
-| M0 | Reproducible baseline on NixOS | **in progress**: branch created, devshell pinned to host nixpkgs/kernel, offline gate running | Turn the devshell into an in-repo `flake.nix` (reuse #113) once #113's direction is clear; record the stock-driver VFIO recovery procedure |
-| M1 | GP106 init to golden context on GTX 1060 | blocked on B1 (for the fix) and B3 (to run) | First task below; then a VFIO-guest first run of `gp106/dev` |
-| M2 | Functional CUDA at boot clocks | depends on M1 | NVML/identity cleanup (1080 Ti/V100 values), class-list transcript from stock 580 in VFIO |
+| M0 | Reproducible baseline on NixOS | **mostly done**: branch, pinned devshell, NixOS VFIO lab (`tools/gp106/vfio-lab`, stock and nvdriver arms), stock 580.178.04 baseline recorded ([hw-log.md](hw-log.md)); the gate's two root-only steps are outstanding | Turn the devshell into an in-repo `flake.nix` (reuse #113) once #113's direction is clear; record the stock-driver VFIO recovery procedure |
+| M1 | GP106 init to golden context on GTX 1060 | **done [HW-own] 2026-12-04**: golden note 4c4700bd and verified CUDA in the VFIO guest, both with plain #545 and with M1-T1 (hw-log.md) | Cold boot / repeated load and the rmmod refcount (#491/#513) |
+| M2 | Functional CUDA at boot clocks | **in progress**: verified copies, SAXPY, FMA at 31 % FP32 / 11 % DRAM of stock | Fix identity/NVML placeholders (name, bus width, L2, clocks, memory size); stock-vs-nvdriver RM transcript for class list and CE caps; concurrency, UVM, graphs, llama.cpp |
 | M3 | PCIe | not started | Port #524 onto #545 (conflict), verify link Gen3 |
 | M4 | Signed PMU on GP106 | not started | Generalize `prepare_runtime_clock` chip selection; needs the 580 PMU image extracted from the NVIDIA package (never from non-public sources) |
 | M5 | Thermal/fan | not started | Parse GP106 VBIOS thermal/fan tables. Thermal guard needs a per-chip check (gp102-power-reuse.md risk 1) |
