@@ -7,7 +7,7 @@ use gp10x_gr_buffers::{chip_gr, ChipGr, GP102_GR, GP104_GR, GP107_GR};
 
 use crate::{clock::LinuxClock, firmware_pack::FirmwareBytes, gpu::LockedGpuRegisters};
 use nv_rs_core::rmapi::gpu::GrFloorsweeping;
-use nv_rs_core::gpu::gp10x_gr_buffers;
+use nv_rs_core::gpu::{gp10x_gr_buffers, gp10x_gr_parity};
 pub(crate) use gp10x_gr_buffers::{BUNDLE_BYTES, PAGEPOOL_BYTES};
 
 const FIFO_ACCESS: u32 = 0x400500;
@@ -444,19 +444,10 @@ impl Topology {
         let total = u32::from(self.tpc_total);
         let tile = self.tiles()?;
         let zcull_limit = 0x0080_0000u32.div_ceil(total);
-        let mut bank = [0u32; MAX_GPCS];
-        for reg in 0..8u32 { // gf117_gr_init_zcull: ALIGN(tpc_total, 64) / 8 registers
-            let mut data = 0;
-            for j in 0..8u32 {
-                let i = (reg * 8 + j) as usize;
-                if i >= total as usize {
-                    break;
-                }
-                let gpc = tile[i] as usize;
-                data |= bank[gpc] << (j * 4);
-                bank[gpc] += 1;
-            }
-            guard.write(0x418980 + reg * 4, data)?;
+        // 580 writes exactly four zcull map registers on every Pascal chip (`_nv033418rm`).
+        let zcull = gp10x_gr_parity::zcull_map(&tile, total as usize, self.gpcs as usize).ok_or(-22)?;
+        for (reg, data) in zcull.into_iter().enumerate() {
+            guard.write(gp10x_gr_parity::ZCULL_MAP + reg as u32 * 4, data)?;
         }
         let mut pes = 0;
         for gpc in 0..self.gpcs as usize {

@@ -1067,13 +1067,25 @@ fn verify_context_sizes(guard: &mut LockedGpuRegisters) -> Result<usize, i32> {
     // A P106-100 (GP106) FECS raises its host interrupt during boot (ucode code 0x18 in mailbox 6);
     // GR_STATUS stays busy until the host acknowledges it, as a GR interrupt handler would. A GTX 1070
     // (GP104) and the GP107 path leave it clear, so this is a no-op there.
+    // The clear is bracketed like 580's GR stall service (`_nv032696rm`): FIFO access off on
+    // entry, back on at exit (`_nv033529rm`). Without the exit, PGRAPH FIFO access likely stays
+    // off and the first GO_IDLE bundle never drains (the P106-100 / P2200 golden stall; inferred,
+    // see reports/gp106/golden-context-rea.md). A retail GTX 1060 raises no such interrupt.
     let pending = guard.read(0x409c18)?;
     if pending != 0 {
         let code = guard.read(FECS + 0x818)?;
         unsafe { nv_rs_bringup_note(guard.pci_token(), 0x4c47_0224, code) };
-        guard.write(0x409c20, pending)?;
-        guard.write(FECS + 0x858, u32::MAX)?;
-        guard.write(0x400100, 0x0008_0000)?;
+    }
+    let mut io = ScrubIo { guard, error: 0 };
+    let serviced = nv_rs_core::gpu::gp10x_gr_parity::service_gr_interrupt(&mut io, pending, |io| {
+        use nv_rs_core::gpu::registers::RegisterIo;
+        io.write32(0x409c20, pending)?;
+        io.write32(FECS + 0x858, u32::MAX)?;
+        io.write32(nv_rs_core::gpu::gp10x_gr_parity::GR_INTR, 0x0008_0000)
+    });
+    let error = io.error;
+    if serviced.is_err() {
+        return Err(if error != 0 { error } else { -5 });
     }
     guard.write(FECS_MAILBOX0, 0)?;
     guard.write(FECS_METHOD_DATA, 0x7fff_ffff)?;
