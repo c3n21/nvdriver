@@ -58,17 +58,17 @@ stage_elf_deps() {
                 echo "error: broken symlink $lib required by $bin" >&2
                 exit 1
             fi
-            cp -L "$real" "$root/$rel"
+            cp -fL "$real" "$root/$rel"
         else
-            cp "$lib" "$root/$rel"
+            cp -f "$lib" "$root/$rel"
         fi
     done
 }
 
-cp "$BUSYBOX_BIN" "$FS/bin/busybox"
+cp -f "$BUSYBOX_BIN" "$FS/bin/busybox"
 stage_elf_deps "$BUSYBOX_BIN" "$FS"
-cp "$ROOT/target/vm-module/nv_rs_edu_test.ko" "$FS/test.ko"
-cp "$ROOT/target/vm-module/rmapi_user_test" "$FS/rmapi_test"
+cp -f "$ROOT/target/vm-module/nv_rs_edu_test.ko" "$FS/test.ko"
+cp -f "$ROOT/target/vm-module/rmapi_user_test" "$FS/rmapi_test"
 stage_elf_deps "$FS/rmapi_test" "$FS"
 
 # Kernel image: NV_RS_VMLINUZ if set, else the copy next to the modules (Arch family,
