@@ -56,6 +56,8 @@ rust)
     # Same load and node layout as tools/vm/run_vfio_guest.py --driver rust.
     export LD_LIBRARY_PATH="$NV_LIB"
     sha256sum /nvdriver/nvidia_rs.ko >"$R/module.sha256"
+    LAB_MODPARAMS=$(cat "$R/modparams" 2>/dev/null)
+    log "modparams: $LAB_MODPARAMS"
     run insmod 180 insmod /nvdriver/nvidia_rs.ko pci_target="$BDF" runtime_engines=1 driver_version=580.178.04 $LAB_MODPARAMS
     rc=$?
     dmesg >"$R/dmesg-after-insmod.txt"

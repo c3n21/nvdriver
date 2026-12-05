@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One disposable GP106 VFIO guest run with host safety checks before and after.
-#   tools/gp106/vfio-lab/run.sh stock|rust LABEL [KERNEL_OPEN_DIR]
+#   [LAB_MODPARAMS="a=1 b=2"] tools/gp106/vfio-lab/run.sh stock|rust LABEL [KERNEL_OPEN_DIR]
 # Results: $LAB_ROOT/<timestamp>-<arm>-<label>/ (default LAB_ROOT=~/nvdriver-ref/lab-results).
 # Refuses to start unless both GPU functions are on vfio-pci, no QEMU is running and no NVIDIA task
 # is in D state. Never rebinds, resets or touches the GPU from the host side.
@@ -30,6 +30,7 @@ health
 vm=$(nix build "$here#$arm-vm" --no-link --print-out-paths)
 res=$root/$(date +%Y%m%d-%H%M%S)-$arm-$label
 mkdir -p "$res"
+printf '%s\n' "${LAB_MODPARAMS:-}" >"$res/modparams"   # read by the guest (rust arm)
 {
     echo "arm=$arm label=$label vm=$vm"
     echo "taint_before=$(cat /proc/sys/kernel/tainted)"
