@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2D; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M2D done 2026-12-05 17:40; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -33,6 +33,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
 | 12-05 | T-M5B2 PMGR constructors + rich status | pi | REA | stopped at the gate again; reproduced stock a612 masks and a613 channel records under Unicorn (e872270e) | low |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
+| 12-05 | T-M2D clock reporting + CUDA-path diffs | antigravity (no-long-commands) + orchestrator | REA + impl | merged 48d26906; on hardware mem clock = stock, core 1708.5 (VP boost), cuda_basic divergences 14 -> 8 | medium: test helpers/sizes and 1 type error fixed by the orchestrator; kernel build and gate passed first time |
 | 12-05 | T-M6B2 GP106 core-clock boost | antigravity (no-long-commands) + orchestrator validation/hardware | REA + impl | WORKS on hardware after 5 hardware rounds (e9d79f1c + orchestrator 1d9d1df1); fp32 3723 GFLOPS | high but productive: compile errors, GP107 domain indices, minimum_uv, GP107 lock precondition, missing fallback, PERF_BOOST GP107-only gate (found and fixed by orchestrator) |
 | 12-05 | T-M2C class list / ECC / 0x2080014b | antigravity (no-long-commands) + orchestrator validation | REA + impl | merged (9d1bc019); class list + ECC equal stock on hardware; 0x2080014b still differs | high: grew the control dispatcher frame to 1112 B (gate fail), 3 tests with a broken setup, 2 clippy items. All fixed by the orchestrator |
 | 12-05 | T-M6B1 GP106 clock/perf parsers | antigravity | REA + impl | parsers correct (board-image test passed); stopped twice mid-validation; worker stopped, finished in-house | medium: 5 broken unit tests (BIT at offset 0), 1 wrong expected status, 1 clippy item fixed by the orchestrator |
@@ -55,7 +56,6 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
-| T-M2D | Clock reporting (CUDA/NVML show placeholder 1582/1251 MHz) + remaining CUDA-path diffs: 0x2080200a non-boost status, extra 0x503c alloc, 8x 0x20801702, 0x2080014b | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m2d-controls from gp106/dev 02a7fee6; must not touch the PMGR/PMU files (pi) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 

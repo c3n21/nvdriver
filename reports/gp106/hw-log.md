@@ -147,3 +147,10 @@ Each entry is written before the run and completed after it.
   CUDA verified: fp32 3723.3 GFLOPS (2.47x boot clocks; 77.5 % of stock 4803.7), h2d/d2h 11.16/8.91 GB/s (Gen3),
   kernel_copy 16.42 GB/s (MCLK at P8 by design), 43 C. CUDA-reported clock_khz 1582000 is still a placeholder (NVML clocks).
   Remaining gap to stock fp32: target is the VBIOS VPState base boost point 1506 MHz vs stock Boost 3.0 peak 1809.5 MHz.
+
+## 2026-12-05T17:38:39+01:00 — T-M2D on hardware (48d26906), boost on
+- Check clock reporting (CUDA clock_khz / mem_clock_khz vs stock 1809500 / 4004000), 0x2080200a, 0x503c, 0x20801702, 0x2080014b.
+- **Outcome [HW-own] (20261205-173847-rust-m2d):** clean (taint unchanged, host_after=ok), CUDA verified, fp32 3715 GFLOPS (boost on).
+  CUDA now reports clock_khz 1708500 (VBIOS VP[2] boost; stock 1809500 = VFE-evaluated Boost 3.0 peak, still open) and
+  mem_clock_khz 4004000 (= stock). cuda_basic divergences 14 -> 8: the extra 0x503c alloc and 0x2080200a are fixed; only
+  8x extra 0x20801702 remain.
