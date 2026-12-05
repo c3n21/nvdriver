@@ -91,3 +91,16 @@ Each entry is written before the run and completed after it.
   GP106: 4c4701d1=1 (session), 4c4700d1=0x1c24 (PMU INIT), 4c470185=0 (WPR region), 4c470186=0 (SEC2 via PMU),
   4c470187=0x50, 4c470188=0x7021, 4c470189=0 / 4c47018a=0 (FECS/GPCCS via PMU-managed ACR), golden 4c4700bd.
   CUDA verified, clocks unchanged (fp32 1508.8 GFLOPS). rmmod still "in use" (#491).
+
+## 2026-12-05T12:50:05+01:00 — read-only full VBIOS via PROM + 580 temperature source (gp106_vbios_prom=1, 81f79ee0)
+- Adds only BAR0 reads of 0x300000+. Expect notes 4c4701e0=0, e1 in 0x20000..0x40000, e4=1, e7 provider, TSENSE ready;
+  nvidia-smi temperature within +-1 C of stock. Image kept in lab-results only (vendor binary, not committed).
+- Run 20261205-125018: clean, CUDA ok, temperature 43 C (fallback 0x20400); PROM copy failed with note 4c4701e0=-5 (rom_prom::Error, detail hidden). Added note 4c4701ec with the variant; re-run:
+- Note 4c4701ec = 0x05000000 (Capacity: more than 4 images). Fixed in 748df4ca (streamed walk, no limit as in 580); re-run:
+- **Outcome [HW-own] run 20261205-130530 (gp106_vbios_prom=1):** clean (taint unchanged, host_after=ok), CUDA verified.
+  Full VBIOS read through the PROM window with reads only: 0x3c800 bytes (247808), 6 images (types 0/3/e0/e0/...),
+  PCI id match, 580 validator status 0, 124c=0x11000, 1250=0xf000. First 128 KiB identical to the option-ROM BAR dump.
+  Image sha256 24b22f08…8438, kept in lab-results only (vendor binary).
+  Tables found (offline parse): P-state 0x2a955, thermal device 0x2dab5, VFE/CVB 0x2c145, base clock 0x2aa43,
+  thermal channel 0x2dac5, voltage rail/device/policy 0x4e25/0x4d61/0x4e35, clock C-token tables.
+  Temperature: thermal channel -> provider 0 -> 0x20460, TSENSE ready (bits 30:29=1); nvidia-smi 43 C = stock 43 C.
