@@ -56,6 +56,10 @@ pub struct BoardOutputs {
     outputs: [Option<DisplayOutput>; MAX_BOARD_OUTPUTS],
     count: usize,
     distinct_connectors: usize,
+    ccb_entries: [u32; MAX_BOARD_OUTPUTS],
+    ccb_count: usize,
+    dcb_flags_word: u16,
+    connector_platform: Option<u32>,
 }
 
 impl BoardOutputs {
@@ -65,6 +69,10 @@ impl BoardOutputs {
             outputs: [None; MAX_BOARD_OUTPUTS],
             count: 0,
             distinct_connectors: 0,
+            ccb_entries: [0; MAX_BOARD_OUTPUTS],
+            ccb_count: 0,
+            dcb_flags_word: 0,
+            connector_platform: None,
         }
     }
 
@@ -129,13 +137,17 @@ impl BoardOutputs {
 
         // Optional DCB 4.x connector table pointer (DCB header bytes 20..22 -> values[11] -> hdr[36..40]).
         let conn_ptr = u32::from_le_bytes([hdr[36], hdr[37], hdr[38], hdr[39]]) as usize;
-        let connectors = parse_connector_table(image, conn_ptr);
+        let (connectors, connector_platform) = parse_connector_table(image, conn_ptr);
+        let comm_ptr = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
 
         let entries_start = (dcb_offset as usize)
             .checked_add(hdr_len)
             .ok_or(NV_ERR_INVALID_OFFSET)?;
 
         let mut out = Self::headless();
+        out.dcb_flags_word = u16::from_le_bytes([hdr[40], hdr[41]]);
+        out.connector_platform = connector_platform;
+        out.ccb_count = parse_ccb_table(image, comm_ptr, &mut out.ccb_entries);
         let mut seen_conn_mask: u16 = 0;
 
         for i in 0..entry_count {
@@ -359,27 +371,32 @@ fn write_evo_word(params: &mut [u8], offset: usize, word: u32) {
     params[offset + 3] = d;
 }
 
-/// Decodes the optional DCB 4.x connector table (`version`, `hdr_size`, `entry_count`, `entry_size`).
+/// Decodes the optional DCB 4.x connector table (`version`, `hdr_size`, `entry_count`, `entry_size`, `platform`).
 fn parse_connector_table(
     image: &[u8],
     conn_ptr: usize,
-) -> [Option<DcbConnectorEntry>; MAX_BOARD_OUTPUTS] {
+) -> ([Option<DcbConnectorEntry>; MAX_BOARD_OUTPUTS], Option<u32>) {
     let mut table = [None; MAX_BOARD_OUTPUTS];
     if conn_ptr == 0 || conn_ptr.saturating_add(4) > image.len() {
-        return table;
+        return (table, None);
     }
     if image[conn_ptr] == 0 {
-        return table;
+        return (table, None);
     }
     let hdr_size = usize::from(image[conn_ptr + 1]);
     let count = usize::from(image[conn_ptr + 2]);
     let entry_size = usize::from(image[conn_ptr + 3]);
-    if hdr_size < 4 || entry_size != 4 {
-        return table;
+    if hdr_size < 4 || entry_size != 4 || count == 0 {
+        return (table, None);
     }
+    let platform = if hdr_size >= 5 && conn_ptr.saturating_add(5) <= image.len() {
+        Some(u32::from(image[conn_ptr + 4]))
+    } else {
+        Some(0)
+    };
     let start = match conn_ptr.checked_add(hdr_size) {
         Some(v) => v,
-        None => return table,
+        None => return (table, None),
     };
     for (i, slot) in table.iter_mut().enumerate().take(count) {
         let off = start.saturating_add(i * 4);
@@ -390,7 +407,350 @@ fn parse_connector_table(
             }
         }
     }
-    table
+    (table, platform)
+}
+
+/// Decodes the DCB 4.x Communication Control Block (CCB) I2C/AUX table (`_nv021802rm`).
+fn parse_ccb_table(image: &[u8], comm_ptr: usize, out: &mut [u32; MAX_BOARD_OUTPUTS]) -> usize {
+    if comm_ptr == 0 || comm_ptr.saturating_add(4) > image.len() {
+        return 0;
+    }
+    let version = image[comm_ptr];
+    if !(0x40..=0x42).contains(&version) {
+        return 0;
+    }
+    let hdr_size = usize::from(image[comm_ptr + 1]);
+    let count = usize::from(image[comm_ptr + 2]).min(MAX_BOARD_OUTPUTS);
+    let entry_size = usize::from(image[comm_ptr + 3]);
+    if hdr_size < 4 || entry_size != 4 {
+        return 0;
+    }
+    let Some(start) = comm_ptr.checked_add(hdr_size) else {
+        return 0;
+    };
+    let mut parsed = 0usize;
+    for (i, slot) in out.iter_mut().enumerate().take(count) {
+        let off = start.saturating_add(i * 4);
+        let Some(b) = image.get(off..off + 4) else {
+            break;
+        };
+        *slot = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        parsed += 1;
+    }
+    parsed
+}
+
+/// Owned per-output record produced by [`PascalEvoTopology::init_from_board`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvoOutputStorage {
+    pub dcb_index: usize,
+    pub display_id: u32,
+    pub rm_type: u32,
+    pub head_mask: u32,
+    pub conn_start: u8,
+    pub conn_len: u8,
+}
+
+impl EvoOutputStorage {
+    const fn empty() -> Self {
+        Self {
+            dcb_index: 0,
+            display_id: 0,
+            rm_type: 0,
+            head_mask: 0,
+            conn_start: 0,
+            conn_len: 0,
+        }
+    }
+}
+
+/// Owned, offline Pascal EVO display topology produced from [`BoardOutputs`]
+/// matching NVIDIA 580.178.04 (`_nv000057rm` + `_nv023731rm` + `_nv023211rm`).
+pub struct PascalEvoTopology {
+    outputs: [EvoOutputStorage; MAX_BOARD_OUTPUTS],
+    output_count: usize,
+    connectors: [EvoConnector; MAX_BOARD_OUTPUTS],
+    connector_count: usize,
+    pub supported_mask: u32,
+    pub connector_table_version: Option<u32>,
+}
+
+impl PascalEvoTopology {
+    pub const fn empty() -> Self {
+        Self {
+            outputs: [EvoOutputStorage::empty(); MAX_BOARD_OUTPUTS],
+            output_count: 0,
+            connectors: [EvoConnector {
+                index: 0,
+                kind: 0,
+                location: 0,
+            }; MAX_BOARD_OUTPUTS],
+            connector_count: 0,
+            supported_mask: 0,
+            connector_table_version: None,
+        }
+    }
+
+    pub fn outputs(&self) -> &[EvoOutputStorage] {
+        &self.outputs[..self.output_count]
+    }
+
+    pub fn connectors_for(&self, out: &EvoOutputStorage) -> &[EvoConnector] {
+        let start = usize::from(out.conn_start);
+        let end = start.saturating_add(usize::from(out.conn_len));
+        if end <= self.connector_count {
+            &self.connectors[start..end]
+        } else {
+            &[]
+        }
+    }
+
+    /// Initializes the Pascal EVO topology in place from a parsed [`BoardOutputs`].
+    ///
+    /// Gated to `ArchFamily::Pascal` and EVO display IP `0x0208xxxx`.
+    #[inline(never)]
+    pub fn init_from_board(
+        &mut self,
+        family: ArchFamily,
+        display_ip: u32,
+        board: &BoardOutputs,
+    ) -> Result<(), NvStatus> {
+        if family != ArchFamily::Pascal || (display_ip & 0xffff_0000) != 0x0208_0000 {
+            return Err(NV_ERR_INVALID_STATE);
+        }
+
+        self.output_count = 0;
+        self.connector_count = 0;
+        self.supported_mask = 0;
+        self.connector_table_version = None;
+
+        // Step 1: `_nv021849rm` (0x24f350) + `_nv023469rm` (0x2e2e30) ID assignment.
+        let mut allocated_mask: u32 = 0;
+        let mut ids = [core::hint::black_box(0u32); MAX_BOARD_OUTPUTS];
+
+        // Pre-pass when `dcb_flags_word == 0`: entries with `i2c_port == 0xf` and connector != 0x70.
+        if board.dcb_flags_word == 0 {
+            let mut any_dfp = false;
+            for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
+                let Some(out) = board.outputs[i] else {
+                    continue;
+                };
+                if out.entry.i2c_port != 0xf {
+                    continue;
+                }
+                if out.connector.map(|c| c.connector_type) == Some(0x70) {
+                    continue;
+                }
+                let dt = out.entry.dev_type;
+                if dt == 0 {
+                    *slot = reserve_display_id(&mut allocated_mask, true);
+                } else if dt == 2 || dt == 6 || dt == 7 || dt == 8 {
+                    *slot = reserve_display_id(&mut allocated_mask, false);
+                    any_dfp = true;
+                }
+            }
+            if !any_dfp {
+                for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
+                    if let Some(out) = board.outputs[i] {
+                        if (out.entry.raw_path & 0xb) == 3 {
+                            *slot = reserve_display_id(&mut allocated_mask, false);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pass 1: iterate CCB (I2C/AUX) entries; match `comm_type` 5 or 6.
+        for ccb_idx in 0..board.ccb_count {
+            let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
+            if comm_type != 5 && comm_type != 6 {
+                continue;
+            }
+            for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
+                let Some(out) = board.outputs[i] else {
+                    continue;
+                };
+                if usize::from(out.entry.i2c_port) != ccb_idx {
+                    continue;
+                }
+                let dt = out.entry.dev_type;
+                if dt == 0 {
+                    *slot = reserve_display_id(&mut allocated_mask, true);
+                } else if dt == 2 || dt == 8 || (dt == 6 && (out.entry.raw_path & 0x30_0000) == 0) {
+                    *slot = reserve_display_id(&mut allocated_mask, false);
+                }
+            }
+        }
+
+        // Pass 2: iterate CCB entries again for unassigned entries (`id == 0`).
+        for ccb_idx in 0..board.ccb_count {
+            let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
+            if comm_type != 5 && comm_type != 6 {
+                continue;
+            }
+            for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
+                if *slot != 0 {
+                    continue;
+                }
+                let Some(out) = board.outputs[i] else {
+                    continue;
+                };
+                if usize::from(out.entry.i2c_port) != ccb_idx {
+                    continue;
+                }
+                let dt = out.entry.dev_type;
+                if dt == 6 || dt == 8 || (dt <= 6 && (out.entry.raw_path & 0xc) == 0) {
+                    *slot = reserve_display_id(&mut allocated_mask, false);
+                }
+            }
+        }
+
+        // Pass 3: remaining `dev_type == 8` entries with `id == 0`.
+        for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
+            if *slot != 0 {
+                continue;
+            }
+            if let Some(out) = board.outputs[i] {
+                if out.entry.dev_type == 8 {
+                    *slot = reserve_display_id(&mut allocated_mask, false);
+                }
+            }
+        }
+
+        // Step 2 & 3: `_nv021797rm` (0x24fc60) object creation + `_nv021848rm` (0x251340) connector association.
+        if let Some(platform) = board.connector_platform {
+            if matches!(platform, 0 | 1 | 2 | 7 | 8 | 9 | 0x10 | 0x11 | 0x18 | 0x20) {
+                self.connector_table_version = Some(platform);
+            }
+        }
+
+        for (i, &display_id) in ids.iter().enumerate().take(board.count) {
+            let Some(out) = board.outputs[i] else {
+                continue;
+            };
+            // `_nv021797rm` (24fd62): skip `(raw_path >> 20) & 3 == 1` and unsupported device types.
+            if ((out.entry.raw_path >> 20) & 3) == 1 {
+                continue;
+            }
+            if !matches!(out.entry.dev_type, 0 | 2 | 6 | 7) {
+                continue;
+            }
+            if self.output_count >= MAX_BOARD_OUTPUTS {
+                break;
+            }
+            let rm_type = if out.entry.i2c_port == 0xf {
+                0xff
+            } else {
+                u32::from(out.entry.i2c_port)
+            };
+            let conn_start = self.connector_count as u8;
+            let mut conn_len = 0u8;
+            if let Some(conn) = out.connector {
+                if self.connector_table_version.is_some() && self.connector_count < MAX_BOARD_OUTPUTS {
+                    let kind = normalize_connector_kind(u32::from(conn.connector_type));
+                    self.connectors[self.connector_count] = EvoConnector {
+                        index: u32::from(out.entry.connector_index),
+                        kind,
+                        location: u32::from(conn.location),
+                    };
+                    self.connector_count += 1;
+                    conn_len = 1;
+                }
+            }
+            self.outputs[self.output_count] = EvoOutputStorage {
+                dcb_index: i,
+                display_id,
+                rm_type,
+                head_mask: 0,
+                conn_start,
+                conn_len,
+            };
+            self.output_count += 1;
+        }
+
+        // Step 4: `_nv023731rm` (0x2e2140) + `_nv049250rm` (0x2f74a0) + `_nv049121rm` (0x2f74f0)
+        // Compute per-I2C-port conflicting/partner displayId mask (`od+0x1a8`).
+        let mut all_on_i2c = [core::hint::black_box(0u32); MAX_BOARD_OUTPUTS];
+        for i in 0..self.output_count {
+            let out = self.outputs[i];
+            if out.rm_type <= 0xe {
+                all_on_i2c[out.rm_type as usize] |= out.display_id;
+            }
+        }
+        for i in 0..self.output_count {
+            let out = &mut self.outputs[i];
+            if out.rm_type <= 0xe {
+                out.head_mask = all_on_i2c[out.rm_type as usize] & !out.display_id;
+            }
+        }
+
+        // Step 5: `_nv023211rm` (0x359c50) supported mask.
+        self.supported_mask = allocated_mask;
+        Ok(())
+    }
+
+    /// Borrows this initialized topology as a [`PascalEvoDcb`] query view.
+    pub fn build_view<'a>(
+        &'a self,
+        board: &'a BoardOutputs,
+        out_buf: &'a mut [EvoOutput<'a>; MAX_BOARD_OUTPUTS],
+        num_heads: u32,
+        available_head_mask: u32,
+        active_head_mask: u32,
+    ) -> PascalEvoDcb<'a> {
+        for (dst, src) in out_buf.iter_mut().zip(self.outputs[..self.output_count].iter()) {
+            *dst = EvoOutput {
+                dcb_index: src.dcb_index,
+                display_id: src.display_id,
+                rm_type: src.rm_type,
+                head_mask: src.head_mask,
+                connectors: self.connectors_for(src),
+            };
+        }
+        PascalEvoDcb {
+            board,
+            outputs: &out_buf[..self.output_count],
+            supported_mask: self.supported_mask,
+            connector_table_version: self.connector_table_version,
+            internal_edp: false,
+            num_heads,
+            available_head_mask,
+            active_head_mask,
+        }
+    }
+}
+
+/// `_nv023469rm` (`0x2e2e30`): reserves the first free bit in `allocated` starting at
+/// bit 0 (CRT) or bit 8 (DFP), wrapping modulo 32.
+fn reserve_display_id(allocated: &mut u32, is_crt: bool) -> u32 {
+    let start = if is_crt { 0u32 } else { 8u32 };
+    for offset in 0..32u32 {
+        let bit = (start + offset) & 31;
+        let mask = 1u32 << bit;
+        if (*allocated & mask) == 0 {
+            *allocated |= mask;
+            return mask;
+        }
+    }
+    0
+}
+
+/// `_nv021848rm` (`0x251340`) + `_nv049095rm` (`0x2f5ef0`, `0x73 -> 0x74 -> 0x46`):
+/// normalizes raw DCB 4.x connector type into the stored connector record kind.
+fn normalize_connector_kind(raw: u32) -> u32 {
+    match raw {
+        0x00 | 0x20 | 0x21 | 0x30 | 0x31 | 0x32 | 0x38 | 0x39 | 0x40 | 0x41 | 0x46 | 0x47
+        | 0x48 | 0x61 | 0x63 | 0x64 | 0x65 | 0x70 | 0x71 | 0x72 => raw,
+        0x42 => 0x40,
+        0x43 | 0x45 => 0x41,
+        0x50..=0x53 => 0x30,
+        0x54 | 0x55 => 0x31,
+        0x56 | 0x57 => 0x46,
+        0x58 | 0x59 => 0x48,
+        0x60 | 0x73 => 0x46,
+        0x74.. => 0,
+        _ => u32::MAX,
+    }
 }
 
 #[cfg(test)]
@@ -645,5 +1005,115 @@ mod tests {
         let board = BoardOutputs::enumerate(&img, 64).expect("valid DCB");
         assert_eq!(board.output_count(), 1);
         assert_eq!(board.get(0).unwrap().connector, None);
+    }
+
+    #[test]
+    fn gp106_evo_topology_matches_oracle_vectors() {
+        use super::super::display_topology_vectors::TOPOLOGY_VECTORS;
+        for case in TOPOLOGY_VECTORS {
+            let board = BoardOutputs::enumerate(case.rom, case.dcb_offset).expect(case.name);
+            let mut topo = PascalEvoTopology::empty();
+            topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, &board)
+                .expect(case.name);
+            assert_eq!(topo.supported_mask, case.supported_mask, "{}", case.name);
+            assert_eq!(
+                topo.connector_table_version, case.connector_table_version,
+                "{}",
+                case.name
+            );
+            assert_eq!(topo.outputs().len(), case.outputs.len(), "{}", case.name);
+            for (actual, expected) in topo.outputs().iter().zip(case.outputs.iter()) {
+                assert_eq!(actual.dcb_index, expected.dcb_index, "{}", case.name);
+                assert_eq!(actual.display_id, expected.display_id, "{}", case.name);
+                assert_eq!(actual.rm_type, expected.rm_type, "{}", case.name);
+                assert_eq!(actual.head_mask, expected.head_mask, "{}", case.name);
+                let conns = topo.connectors_for(actual);
+                assert_eq!(conns.len(), expected.connectors.len(), "{}", case.name);
+                for (c, ec) in conns.iter().zip(expected.connectors.iter()) {
+                    assert_eq!(c.index, ec.index, "{}", case.name);
+                    assert_eq!(c.kind, ec.kind, "{}", case.name);
+                    assert_eq!(c.location, ec.location, "{}", case.name);
+                }
+            }
+
+            let empty_out = EvoOutput {
+                dcb_index: 0,
+                display_id: 0,
+                rm_type: 0,
+                head_mask: 0,
+                connectors: &[],
+            };
+            let mut out_buf = [empty_out; MAX_BOARD_OUTPUTS];
+            let view = topo.build_view(&board, &mut out_buf, 4, 0xf, 0x1);
+            let mut p = [0u8; 12];
+            assert_eq!(
+                view.control(ArchFamily::Pascal, 0x0208_0000, 0x730107, &mut p),
+                Some(NvStatus::OK),
+                "{}",
+                case.name
+            );
+            assert_eq!(
+                u32::from_le_bytes(p[4..8].try_into().unwrap()),
+                case.supported_mask,
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn gp106_evo_topology_gating() {
+        let board = BoardOutputs::headless();
+        let mut topo = PascalEvoTopology::empty();
+        assert_eq!(
+            topo.init_from_board(ArchFamily::Volta, 0x0208_0000, &board),
+            Err(NV_ERR_INVALID_STATE)
+        );
+        assert_eq!(
+            topo.init_from_board(ArchFamily::Pascal, 0x0300_0000, &board),
+            Err(NV_ERR_INVALID_STATE)
+        );
+        assert_eq!(
+            topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, &board),
+            Ok(())
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn gp106_board_topology_matches_oracle() {
+        let Ok(path) = std::env::var("GP106_DCB_ROM") else {
+            return;
+        };
+        let rom = std::fs::read(&path).expect("read GP106_DCB_ROM");
+        let offset = u32::from(u16::from_le_bytes([rom[0x36], rom[0x37]]));
+        let board = BoardOutputs::enumerate(&rom, offset).expect("enumerate board DCB");
+        let mut topo = PascalEvoTopology::empty();
+        topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, &board)
+            .expect("init board topology");
+        assert_eq!(topo.supported_mask, 0xff00);
+        assert_eq!(topo.connector_table_version, Some(0));
+        let expected: &[(u32, u32, u32, u32, u32, u32)] = &[
+            (0x0100, 4, 0x0000, 0, 0x31, 0),
+            (0x4000, 9, 0x8000, 1, 0x46, 1),
+            (0x8000, 9, 0x4000, 1, 0x46, 1),
+            (0x1000, 8, 0x2000, 2, 0x46, 2),
+            (0x2000, 8, 0x1000, 2, 0x46, 2),
+            (0x0200, 6, 0x0000, 3, 0x61, 3),
+            (0x0400, 7, 0x0800, 4, 0x46, 4),
+            (0x0800, 7, 0x0400, 4, 0x46, 4),
+        ];
+        assert_eq!(topo.outputs().len(), expected.len());
+        for (i, (out, &(id, rm_t, hmask, cidx, ckind, cloc))) in
+            topo.outputs().iter().zip(expected.iter()).enumerate()
+        {
+            assert_eq!(out.dcb_index, i);
+            assert_eq!(out.display_id, id);
+            assert_eq!(out.rm_type, rm_t);
+            assert_eq!(out.head_mask, hmask);
+            let conns = topo.connectors_for(out);
+            assert_eq!(conns.len(), 1);
+            assert_eq!((conns[0].index, conns[0].kind, conns[0].location), (cidx, ckind, cloc));
+        }
     }
 }
