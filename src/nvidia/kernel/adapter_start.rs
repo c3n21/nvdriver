@@ -1637,6 +1637,159 @@ pub(crate) fn apply_opt_in_pcie_gen_override<R: nv_rs_core::gpu::registers::Regi
     )
 }
 
+const NOTE_XP_LINK_REFUSED: u32 = 0x584c_0000;
+const NOTE_XP_LINK_BEFORE: u32 = 0x584c_0001;
+const NOTE_XP_LINK_ALLOWANCE: u32 = 0x584c_0002;
+const NOTE_XP_LINK_STATUS: u32 = 0x584c_0003;
+const NOTE_XP_LINK_AFTER: u32 = 0x584c_0004;
+
+/// Owner services for [`nv_rs_core::gpu::xp_link`] on a GP10x without the
+/// OBJBIF StateLoad context. Timer: deadline of GPU+0x1e08's configured
+/// default (OS timer), as the other pre-GSP owners here do. The +0x4a0/+0x4a8
+/// policies are applied with GPU+0x5420 clear, both policy predicates false and
+/// platform+0x55 set, so a restore writes back the bit the +0x528 child saved.
+/// Those four inputs are assumptions (reports/gp106/m3-pcie-rea.md), not
+/// values read from this machine.
+#[cfg(not(nv_rs_edu_guest))]
+struct PascalXpLink<'a> {
+    regs: &'a mut LockedGpuRegisters,
+    default_us: u32,
+    deadline_ns: u64,
+}
+#[cfg(not(nv_rs_edu_guest))]
+impl nv_rs_core::gpu::registers::RegisterIo for PascalXpLink<'_> {
+    fn read32(&mut self, offset: u32) -> Result<u32, NvStatus> {
+        self.regs.read32(offset)
+    }
+    fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
+        self.regs.write32(offset, value)
+    }
+}
+#[cfg(not(nv_rs_edu_guest))]
+impl nv_rs_core::gpu::xp_link::LinkIo for PascalXpLink<'_> {
+    fn begin_link_timeout(&mut self) -> Result<core::num::NonZeroU32, NvStatus> {
+        self.deadline_ns = crate::clock::LinuxClock
+            .monotonic_ns()
+            .saturating_add(u64::from(self.default_us) * 1000);
+        // Safety cap only; each poll is at least one BAR0 read.
+        core::num::NonZeroU32::new(self.default_us.saturating_mul(4).max(1))
+            .ok_or(nv_rs_core::gpu::xp_link::POLL_BUDGET_EXHAUSTED)
+    }
+    fn check_link_timeout(&mut self, _source_line: u32) -> Result<NvStatus, NvStatus> {
+        Ok(
+            if crate::clock::LinuxClock.monotonic_ns() < self.deadline_ns {
+                NvStatus::OK
+            } else {
+                nv_rs_core::gpu::xp_link::EXPIRED
+            },
+        )
+    }
+    fn control_80(&mut self, enabled: bool) -> Result<(), NvStatus> {
+        nv_rs_core::gpu::xp_link::apply_control_80(self.regs, enabled)
+    }
+    fn control_100(&mut self, enabled: bool) -> Result<(), NvStatus> {
+        nv_rs_core::gpu::xp_link::apply_control_100(self.regs, enabled)
+    }
+}
+
+/// Opt-in `pascal_link_train` (default 0 = off). Runs the step 580's OBJBIF
+/// StateLoad (`_nv017632rm`) takes when Perf does not own PCIe gen switching
+/// (Perf absent, or Perf+0x330/+0x33f clear): +0x468 with the highest mode
+/// OBJBIF+0x954/+0x955 allow. nvdriver has no Perf object, so this is that
+/// branch. The parameter caps the mode (1..=3). Stock 580 with Perf gen
+/// switching instead follows the P-state (Gen1 at P8, Gen3 at P0); see
+/// reports/gp106/m3-pcie-rea.md. Every refusal leaves the link untouched.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+fn pascal_xp_link_at_load(
+    lease: &GpuLease,
+    profile: &'static nv_rs_core::gpu::legacy_hal::chip::ChipProfile,
+) -> Result<(), i32> {
+    use nv_rs_core::gpu::{gv100::load::access, legacy_hal::chip::ChipId, xp_link};
+    unsafe extern "C" {
+        fn nv_rs_pascal_link_train() -> u32;
+    }
+    let cap = unsafe { nv_rs_pascal_link_train() };
+    if cap == 0
+        || !matches!(
+            profile.id,
+            ChipId::Gp102 | ChipId::Gp104 | ChipId::Gp106 | ChipId::Gp107
+        )
+    {
+        return Ok(());
+    }
+    let pci = lease.pci_token();
+    let note = |code: u32, value: u32| unsafe { nv_rs_bringup_note(pci, code, value) };
+    let mut guard = unsafe { lease.lock_register_io() }?;
+    // GPU-object inputs: the configured default timeout, GPU+0x4de4/+0x4de5
+    // and the _nv031156rm validator fields, as the PF constructor left them.
+    let software = unsafe {
+        device_software::with(lease, &mut guard, |mut view| {
+            let default_us = view.with_timeout_data(|d| d.default_us).ok()?;
+            view.parent
+                .with_image(|image| {
+                    let flags = image.get(0x4de4..0x4de6)?;
+                    let access = access::AccessInputs::decode_original_layout(image, None).ok()?;
+                    Some((default_us, flags[0] != 0, flags[1] != 0, access))
+                })
+                .ok()?
+        })
+    };
+    let Ok(Some((default_us, gpu_4de4, gpu_4de5, access))) = software else {
+        note(NOTE_XP_LINK_REFUSED, 1);
+        return Ok(());
+    };
+    // _nv031156rm; its OS PCI lookup is not available here, so that path refuses.
+    match access::validate_with(&access, |_| Err(NvStatus::NOT_SUPPORTED)) {
+        Ok(NvStatus::OK) => {}
+        Ok(status) => {
+            note(NOTE_XP_LINK_REFUSED, 0x100 | status.0);
+            return Ok(());
+        }
+        Err(_) => {
+            note(NOTE_XP_LINK_REFUSED, 2);
+            return Ok(());
+        }
+    }
+    let before = guard.read(xp_link::XVE_LINK_STATUS)?;
+    note(NOTE_XP_LINK_BEFORE, before);
+    // GPU+0x4de4 suppresses the FUSE read (returns 0), as in the provider.
+    let Ok((gen2, gen3)) = xp_link::read_speed_allowance(&mut guard, gpu_4de4) else {
+        note(NOTE_XP_LINK_REFUSED, 3);
+        return Ok(());
+    };
+    note(
+        NOTE_XP_LINK_ALLOWANCE,
+        u32::from(gen2) | (u32::from(gen3) << 1) | (guard.read(0x8c1c0)? & 0xfff0_0000),
+    );
+    let mode = xp_link::state_load_mode(false, gen2, gen3).min(cap.min(3));
+    let mut link = xp_link::LinkState {
+        gen2_allowed: gen2,
+        gen3_allowed: gen3,
+        gpu_4de5,
+        stored_speed: 0,
+        failures: 0,
+        saved_80: false,
+        saved_100: false,
+    };
+    let mut io = PascalXpLink {
+        regs: &mut guard,
+        default_us,
+        deadline_ns: 0,
+    };
+    // Bit 23 marks a backend fault (Err) rather than an executed status.
+    let (fault, status) = match xp_link::select_link_mode(&mut io, &mut link, mode) {
+        Ok(status) => (0, status.0),
+        Err(error) => (1, error.0),
+    };
+    note(
+        NOTE_XP_LINK_STATUS,
+        (mode << 24) | (fault << 23) | ((link.failures & 0x7f) << 16) | (status & 0xffff),
+    );
+    note(NOTE_XP_LINK_AFTER, guard.read(xp_link::XVE_LINK_STATUS)?);
+    Ok(())
+}
+
 #[inline(never)]
 fn run_first_open_stages(
     lease: &GpuLease,
@@ -2490,6 +2643,9 @@ fn boot_maxwell_pascal_pre_gsp_inner(
     if level == 0 {
         return Err(-95);
     }
+    // Opt-in only (pascal_link_train, default 0); a no-op otherwise.
+    #[cfg(not(nv_rs_edu_guest))]
+    pascal_xp_link_at_load(lease, profile)?;
     #[cfg(not(nv_rs_edu_guest))]
     if runtime && matches!(profile.id, nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp102 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp104 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp107)
         && try_gp107_signed_runtime(lease, profile)?

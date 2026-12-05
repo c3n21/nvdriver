@@ -65,6 +65,14 @@ impl AccessInputs {
 /// override checked RegisterIo policy. Original status f/10/11 remains distinct
 /// from an unavailable OS PCI lookup returned as outer Err.
 pub fn validate<B: LoadIo>(io: &mut B, p: &AccessInputs) -> Result<NvStatus, NvStatus> {
+    validate_with(p, |address| io.pci_function_present(address))
+}
+/// [`validate`] with the OS PCI lookup as a callback, for owners without a
+/// complete [`LoadIo`]. The lookup runs only on the GPU+0x69e4 == 3 path.
+pub fn validate_with(
+    p: &AccessInputs,
+    pci_function_present: impl FnOnce(PciAddress) -> Result<bool, NvStatus>,
+) -> Result<NvStatus, NvStatus> {
     if p.gpu_917 || p.gpu_918 != 0 || p.gpu_926 {
         return Ok(NvStatus(0x10));
     }
@@ -75,7 +83,7 @@ pub fn validate<B: LoadIo>(io: &mut B, p: &AccessInputs) -> Result<NvStatus, NvS
     if p.gpu_908 & 0xffff00 == 0 || p.gpu_69e4 == 1 {
         return Ok(NvStatus::OK);
     }
-    if p.gpu_69e4 == 3 && io.pci_function_present(p.pci)? {
+    if p.gpu_69e4 == 3 && pci_function_present(p.pci)? {
         return Ok(NvStatus::OK);
     }
     Ok(if p.gpu_963 || p.peer_2430_100 || p.gpu_949 || p.gpu_90c {

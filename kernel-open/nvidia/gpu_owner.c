@@ -304,6 +304,10 @@ static unsigned int force_pcie_gen = 0;
 module_param(force_pcie_gen, uint, 0644);
 MODULE_PARM_DESC(force_pcie_gen, "Opt-in PCIe link-speed override (0=untouched default, 2=Gen2 5GT/s, 3=Gen3 8GT/s, 4=Gen4 16GT/s for CMP/P10x/legacy hosts, #168)");
 u32 nv_rs_force_pcie_gen(void) { return READ_ONCE(force_pcie_gen); }
+static unsigned int pascal_link_train = 0;
+module_param(pascal_link_train, uint, 0444);
+MODULE_PARM_DESC(pascal_link_train, "GP102/GP104/GP106/GP107: at load, change the PCIe speed through the 580 OBJBIF XP sequence, as 580 StateLoad does when Perf gen switching is off (0=off default, 1-3=highest generation to request; see reports/gp106/m3-pcie-rea.md)");
+u32 nv_rs_pascal_link_train(void) { return READ_ONCE(pascal_link_train); }
 static char force_pcie_gen_map[256] = "";
 module_param_string(force_pcie_gen_map, force_pcie_gen_map, sizeof(force_pcie_gen_map), 0644);
 MODULE_PARM_DESC(force_pcie_gen_map, "Optional per-PCI-BDF PCIe link-speed overrides, e.g. '0000:01:00.0=2,02:00.0=3' (0 disables on that BDF, #168)");
