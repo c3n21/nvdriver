@@ -3466,9 +3466,9 @@ fn perf_get_virtual_pstate_info_body(gpu: &GpuFacts, params: &mut [u8]) -> NvSta
         let base = 20 + i * 16;
         let dom = get(params, base);
         let freq = match dom {
-            0x0000_0001 => gpc_khz,                      // GPCCLK
-            0x0000_1000 => gpc_khz.saturating_mul(2),    // GPC2CLK
-            0x0000_0010 => mclk_khz,                     // MCLK
+            0x0000_0001 => gpc_khz,                   // GPCCLK
+            0x0000_1000 => gpc_khz.saturating_mul(2), // GPC2CLK
+            0x0000_0010 => mclk_khz,                  // MCLK
             _ => 0,
         };
         put(params, base + 4, 0);
@@ -8270,7 +8270,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                         0x0000_0020 => (0x0, 0x0008_b678, 0x15, 0x0000_0000), // HOSTCLK 571 MHz
                         0x0000_0040 => (0x0, gpu.live_sys_khz, 0x00, 0x0000_0000), // DISPCLK
                         0x0000_1000 => (0x0, gpu.live_gpc_khz.saturating_mul(2), 0x00, 0x0000_0000), // GPC2CLK
-                        0x0000_4000 => (0x0, gpu.live_xbar_khz.saturating_mul(2), 0x00, 0x0000_0000), // XBAR2CLK
+                        0x0000_4000 => {
+                            (0x0, gpu.live_xbar_khz.saturating_mul(2), 0x00, 0x0000_0000)
+                        } // XBAR2CLK
                         0x0000_8000 => (0x0, gpu.live_sys_khz.saturating_mul(2), 0x00, 0x0000_0000), // SYS2CLK
                         0x0001_0000 => (0x0, gpu.live_sys_khz.saturating_mul(2), 0x00, 0x0000_0000), // HUB2CLK
                         0x0004_0000 => (0x8, 0x0001_a5e0, 0x11, 0x0001_a5e0), // UTILSCLK 108 MHz
@@ -8311,9 +8313,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     let pub_dom = get(params, base);
                     let (clk_dom, flags, pct) = if pascal_2x {
                         match pub_dom {
-                            0x1 => (0x0000_1000, 1, 50), // GRAPHICS -> GPC2CLK @ 50%
+                            0x1 => (0x0000_1000, 1, 50),  // GRAPHICS -> GPC2CLK @ 50%
                             0x4 => (0x0000_0010, 1, 100), // MEMORY -> MCLK @ 100%
-                            0x8 => (0x0000_8000, 0, 50), // VIDEO -> SYS2CLK @ 50%
+                            0x8 => (0x0000_8000, 0, 50),  // VIDEO -> SYS2CLK @ 50%
                             _ => (0, 0, 0),
                         }
                     } else {

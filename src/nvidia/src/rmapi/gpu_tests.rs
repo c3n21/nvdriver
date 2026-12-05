@@ -8906,7 +8906,7 @@ fn gp106_clock_reporting_matches_stock_domains_and_vbios_clocks() {
     assert_eq!(get(&vp, 44), 4_004_000);
 
     // 0x20809004 reflects live boot clock (GPC2CLK = 2 * 139 MHz = 278 MHz).
-    let mut clk = [0u8; 8 + 48];
+    let mut clk = [0u8; 8 + 32 * 48]; // 1544 bytes, the size the control table admits
     put(&mut clk, 4, 1);
     put(&mut clk, 12, 0x0000_1000); // GPC2CLK
     assert_eq!(
@@ -8941,7 +8941,7 @@ fn gp106_perf_boost_non_runtime_and_info_nvlink_match_stock() {
     );
 
     // 0x20800102 index 0x11: 0 on GP106 [O], 1 on GV100.
-    let mut info = [0u8; 12];
+    let mut info = [0u8; 564]; // NV2080_CTRL_GPU_GET_INFO_V2_PARAMS [O]
     put(&mut info, 0, 1);
     put(&mut info, 4, 0x11);
     assert_eq!(
@@ -8971,7 +8971,7 @@ fn gp106_perf_boost_non_runtime_and_info_nvlink_match_stock() {
         fn probed(&self, index: usize) -> Option<super::client::ProbedGpu> {
             (index == 0).then_some(super::client::ProbedGpu {
                 gpu_id: 0x0100,
-                extra: false,
+                extra: 0,
                 excluded: false,
             })
         }
@@ -8997,6 +8997,18 @@ fn gp106_perf_boost_non_runtime_and_info_nvlink_match_stock() {
     let mut mat = [0u8; 1352];
     put(&mut mat, 0, 1);
     put(&mut mat, 8, 0x0100);
-    assert_eq!(super::client::p2p_caps_matrix(&GeForceGpu, &mut mat), status::OK);
+    assert_eq!(
+        super::client::p2p_caps_matrix(&GeForceGpu, &mut mat),
+        status::OK
+    );
     assert_eq!(get(&mat, 72), 0);
+}
+
+/// Little-endian dword accessors for control parameter buffers in the tests below.
+fn put(params: &mut [u8], offset: usize, value: u32) {
+    params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+}
+
+fn get(params: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes(params[offset..offset + 4].try_into().unwrap())
 }

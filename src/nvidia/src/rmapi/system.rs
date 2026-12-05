@@ -363,12 +363,7 @@ impl SystemView for GpuTable {
         mask
     }
     fn p2p_loopback_supported(&self, gpu_id: u32) -> bool {
-        let Some(gpu) = self
-            .gpus
-            .iter()
-            .flatten()
-            .find(|g| g.card.gpu_id == gpu_id)
-        else {
+        let Some(gpu) = self.gpus.iter().flatten().find(|g| g.card.gpu_id == gpu_id) else {
             return true;
         };
         let Some(facts) = gpu.facts.as_ref() else {
