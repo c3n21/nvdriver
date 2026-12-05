@@ -13,9 +13,12 @@ This slice derives NVIDIA 580.178.04's GP106 EVO (`chip HAL 0x20` / `display IP 
   - `_nv060138rm` / `_nv060136rm` reconcile virtualized/compute/GPIO exclusions.
 - **[D] Display ID reservation & pass order (`_nv021849rm` `0x24f350`, `_nv023469rm` `0x2e2e30`)**:
   - `_nv023469rm(disp, class_id)` scans `OBJDISP+0x2b0c` starting at bit `0` (`0x5a03d8` CRT) or bit `8` (`0xdf38e6` DFP), wrapping modulo 32, sets the first free bit in `OBJDISP+0x2b0c`, and returns `1 << bit`.
+  - `_nv021849rm` branches on `OBJDCB+0x208` (`ccb_version`, written by `_nv021802rm` at `0x252a26`) in Pass 1 (`0x24f451`) and Pass 2 (`0x24f5ae`):
+    - When `ccb_version <= 0x40` (CCB 4.0): checks `comm_type = (ccb_entry >> 24) & 0xff` (`0x24f46f`, `0x24f5b9`), skipping entries unless `comm_type in {5, 6}`.
+    - When `ccb_version > 0x40` (CCB 4.1/4.2, e.g. GP106 board `0x41`): branches to `0x24fa20` (Pass 1) and `0x24f9c8` (Pass 2), reading `bits 4:0` (I2C physical port, `0x1f` = none) and `bits 9:5` (DP AUX physical port, `0x1f` = none), and runs the DCB-entry matching loop for all `0..ccb_count-1` entries regardless of `bits 31:24` (`0x10`/`0x30`).
   - `_nv021849rm` assigns `entry.display_id` (`+0x8`) in four passes:
     1. *Pre-pass* (only when `dcb_hdr+0x28` u16 is `0`, `24f3ea` -> `24f73d`): entries with `i2c_port == 0xf` and connector `!= 0x70` (`dev_type == 0` -> bit 0; `dev_type in {2, 6, 7, 8}` -> bit 8; fallback `(raw_path & 0xb) == 3`).
-    2. *Pass 1* (`24f420`): iterates CCB index `0..ccb_count-1`; for `comm_type in {5, 6}`, iterates DCB entries matching `i2c_port == ccb_idx`: `dev_type == 0` (CRT), `dev_type in {2, 8}`, and `dev_type == 6` when `(raw_path & 0x300000) == 0`.
+    2. *Pass 1* (`24f420`): iterates CCB index `0..ccb_count-1`; for `ccb_version > 0x40` or `comm_type in {5, 6}`, iterates DCB entries matching `i2c_port == ccb_idx`: `dev_type == 0` (CRT), `dev_type in {2, 8}`, and `dev_type == 6` when `(raw_path & 0x300000) == 0`.
     3. *Pass 2* (`24f580`): iterates CCB index `0..ccb_count-1` for remaining `display_id == 0` entries matching `i2c_port == ccb_idx` (`dev_type in {6, 8}` or `dev_type <= 6 && (raw_path & 0xc) == 0`).
     4. *Pass 3* (`24f6c0`): remaining `display_id == 0` entries with `dev_type == 8`.
 - **[D] Object allocation order (`_nv021797rm` `0x24fc60`, `_nv022967rm` `0x2e0c20`, `_nv022970rm` `0x2deb00`, `_nv049182rm` `0x2f5330`)**:
