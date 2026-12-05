@@ -646,7 +646,9 @@ impl PascalEvoTopology {
             let conn_start = self.connector_count as u8;
             let mut conn_len = 0u8;
             if let Some(conn) = out.connector {
-                if self.connector_table_version.is_some() && self.connector_count < MAX_BOARD_OUTPUTS {
+                if self.connector_table_version.is_some()
+                    && self.connector_count < MAX_BOARD_OUTPUTS
+                {
                     let kind = normalize_connector_kind(u32::from(conn.connector_type));
                     self.connectors[self.connector_count] = EvoConnector {
                         index: u32::from(out.entry.connector_index),
@@ -671,8 +673,7 @@ impl PascalEvoTopology {
         // Step 4: `_nv023731rm` (0x2e2140) + `_nv049250rm` (0x2f74a0) + `_nv049121rm` (0x2f74f0)
         // Compute per-I2C-port conflicting/partner displayId mask (`od+0x1a8`).
         let mut all_on_i2c = [core::hint::black_box(0u32); MAX_BOARD_OUTPUTS];
-        for i in 0..self.output_count {
-            let out = self.outputs[i];
+        for out in &self.outputs[..self.output_count] {
             if out.rm_type <= 0xe {
                 all_on_i2c[out.rm_type as usize] |= out.display_id;
             }
@@ -698,7 +699,10 @@ impl PascalEvoTopology {
         available_head_mask: u32,
         active_head_mask: u32,
     ) -> PascalEvoDcb<'a> {
-        for (dst, src) in out_buf.iter_mut().zip(self.outputs[..self.output_count].iter()) {
+        for (dst, src) in out_buf
+            .iter_mut()
+            .zip(self.outputs[..self.output_count].iter())
+        {
             *dst = EvoOutput {
                 dcb_index: src.dcb_index,
                 display_id: src.display_id,
@@ -1082,11 +1086,15 @@ mod tests {
     #[test]
     #[ignore]
     fn gp106_board_topology_matches_oracle() {
+        extern crate std;
         let Ok(path) = std::env::var("GP106_DCB_ROM") else {
             return;
         };
+        use crate::gpu::rom_dcb_factory::{legacy_offset, ImageView};
         let rom = std::fs::read(&path).expect("read GP106_DCB_ROM");
-        let offset = u32::from(u16::from_le_bytes([rom[0x36], rom[0x37]]));
+        // Same DCB selection as gp106_dcb_dump.
+        let offset =
+            legacy_offset(ImageView::Bytes(&rom), ImageView::MissingObject).expect("locate DCB");
         let board = BoardOutputs::enumerate(&rom, offset).expect("enumerate board DCB");
         let mut topo = PascalEvoTopology::empty();
         topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, &board)
@@ -1113,7 +1121,10 @@ mod tests {
             assert_eq!(out.head_mask, hmask);
             let conns = topo.connectors_for(out);
             assert_eq!(conns.len(), 1);
-            assert_eq!((conns[0].index, conns[0].kind, conns[0].location), (cidx, ckind, cloc));
+            assert_eq!(
+                (conns[0].index, conns[0].kind, conns[0].location),
+                (cidx, ckind, cloc)
+            );
         }
     }
 }
