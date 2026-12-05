@@ -12,7 +12,7 @@ Update this file at every checkpoint.
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
 | Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2C; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M5B2 follow-up; model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M5B3 follow-up; model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -31,9 +31,14 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M3 PCIe XP link REA + impl | Claude subagent | REA + impl | done, 2nd round needed | medium; first hardware run refused (GV100-only inputs), worker fixed it |
 | 12-05 | M4 GP106 PMU firmware + opt-in boot | Claude subagent | REA + impl | done | low; the lab firmware path (NixOS) was fixed by the orchestrator |
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
+| 12-05 | T-M5B2 PMGR constructors + rich status | pi | REA | stopped at the gate again; reproduced stock a612 masks and a613 channel records under Unicorn (e872270e) | low |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
 | 12-05 | T-M6B1 GP106 clock/perf parsers | antigravity | REA + impl | parsers correct (board-image test passed); stopped twice mid-validation; worker stopped, finished in-house | medium: 5 broken unit tests (BIT at offset 0), 1 wrong expected status, 1 clippy item fixed by the orchestrator |
 | 12-05 | T-M6A GP106 perf/clock REA (report + Unicorn HAL diff) | antigravity | REA analysis | done in 1 pass, merged (cdbca13b) | low; two key addresses/layouts spot-checked against the disassembly (_nv050280rm/_nv050319rm addresses, VOLT_SET_VOLTAGE cmd 5 size 0xd8), both correct |
+
+## Decisions
+
+- 2026-12-05 board power: no "monitor-only" PMGR subset (580 never sends one, and its safety could only be argued from missing evidence). Replicate stock's complete PMGR load with the board's VBIOS policy limits (180 W default) and handle PMU events fail-safe.
 
 ## Routing lessons
 
@@ -44,7 +49,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 | Id | Objective | Worker | Branch / worktree | Status |
 |---|---|---|---|---|
-| T-M5B2 | Board power, continued: prove the GP106 power constructors/serializers (reproduce stock a612 masks), the rich a613 status path, and whether a monitor-only PMU load exists; implement gp106_pmu_power only if all three are proven | pi | same dispatch ctx_348e1801bb50 (follow-up), worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
+| T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
 | T-M2C | Class list 0x00800292, ECC status 0x2080012f, 0x2080014b status as 580 answers them (RM-side only) | antigravity | worktree ~/orca/workspaces/nvdriver/gp106-m2c-controls (from gp106/dev 313c8901) | dispatched 2026-12-05 |
