@@ -1,0 +1,47 @@
+# GP106 orchestration state
+
+The persistent state of the multi-worker development loop. Status and roadmap: [README.md](README.md). Hardware runs: [hw-log.md](hw-log.md).
+Update this file at every checkpoint.
+
+## Execution mode
+
+`DELEGATING`. The orchestrator (Claude) does planning, review, validation, integration and hardware runs. External workers run through Orca (`$ORCA_CLI_COMMAND orchestration worker-start --environment local --agent <id>`).
+
+## Workers
+
+| Worker | Orca agent id | Availability | Notes |
+|---|---|---|---|
+| Antigravity (Hydrogen) | `antigravity` | UNKNOWN → first dispatch 2026-12-05 | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| pi (ChatGPT Plus) | `pi` | UNKNOWN → first dispatch 2026-12-05 | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
+| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
+
+Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
+
+## Worker performance log
+
+| Date | Task | Worker | Category | Outcome | Review effort / defects |
+|---|---|---|---|---|---|
+| 12-04 | Upstream PR/issue research | Claude subagent | research | done | low |
+| 12-04 | GP106 source inventory | Claude subagent | research | done | low |
+| 12-04 | GP102 power-stack analysis + cherry-pick trial | Claude subagent | research | done | low |
+| 12-04 | Golden-context REA (GR HAL under Unicorn) | Claude subagent | REA | done | low; findings spot-checked in the disassembly |
+| 12-04 | M2 name + FB info | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; subsystem-id argument order checked |
+| 12-04 | M2 SM order / GR caps / CE caps | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; merge conflict fixed by hand; hardware exposed a first-open overwrite bug the orchestrator fixed |
+| 12-05 | M2b engine list / heap analysis | Claude subagent | REA + impl | done | low |
+| 12-05 | M3 PCIe XP link REA + impl | Claude subagent | REA + impl | done, 2nd round needed | medium; first hardware run refused (GV100-only inputs), worker fixed it |
+| 12-05 | M4 GP106 PMU firmware + opt-in boot | Claude subagent | REA + impl | done | low; the lab firmware path (NixOS) was fixed by the orchestrator |
+| 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
+
+## Active tasks
+
+| Id | Objective | Worker | Branch / worktree | Status |
+|---|---|---|---|---|
+| T-M5B | Board power: REA of 580's 0x2080a613 power-monitor path to the PMU; monitor-only implementation (no policies), opt-in | pi | `gp106/m5b-power` (Orca new-child) | dispatched |
+| T-M6A | REA of 580's GP106 perf / P-state / clock HAL (analysis and plan only, no code) | antigravity | `gp106/m6a-clock-rea` (Orca new-child) | dispatched |
+
+## Next actionable steps (after the active tasks)
+
+1. Review T-M5B, merge, and run it on hardware (`gp106_pmu=1`) against stock's 0x2080a613 reply and ~11.8 W idle.
+2. From T-M6A, choose the M6 implementation slice: a PMU perf-table load, then one P-state switch, opt-in, with the thermal limits from the board's VBIOS.
+3. M2 leftovers: 0x2080012f / 0x2080014b statuses, class list 0x800292, the heap-layout redesign.
+4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
