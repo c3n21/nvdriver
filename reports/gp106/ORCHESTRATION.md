@@ -11,8 +11,8 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2I control replies, no-long-commands; dispatch ctx_3d2857184275) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M2H interrupt latency REA; dispatch ctx_0ec8a8ea25c2) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2J fix round; dispatch ctx_fb2bac1a67a7) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M2K GR ctx buffers; dispatch ctx_475b17d542d3) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -35,6 +35,9 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
 | 12-05 | T-M2F WPR teardown fix | antigravity (no-long-commands) | REA + impl | works on hardware first try (rmmod rc 0, both paths) | low: validated clean first pass |
 | 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
+| 12-05 | T-M2I offline control replies | antigravity (no-long-commands) | REA + impl | 5 replies fixed; 2 test bugs (missing import; control sent to the subdevice instead of a 0x208f object) fixed by the orchestrator | medium |
+| 12-05 | T-M2J live controls | antigravity (no-long-commands) | REA + impl | PCIe + timer correct; passthru approximated instead of derived -> sent back | medium: approximation presented as derived |
+| 12-05 | T-M2H interrupt latency REA | pi | REA | done, careful; gate correctly not met offline | low |
 | 12-05 | T-M9A display REA | antigravity | REA | done in 1 pass; 4 addresses spot-checked against the disassembly, correct | low |
 | 12-05 | T-M2G heap layout REA + plan | pi | REA | report only, gate correctly not met; Unicorn cases show the split is ambiguous offline | low |
 | 12-05 | T-M5B3 PMGR load parity REA | pi | REA | gate not met (3rd round); a613 fully replayed; evidence merged; task parked | low |
@@ -69,9 +72,11 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M2F | DONE: WPR teardown at unload fixed (SEC2 kept enabled during ucode_unload; check WPR inactive). rmmod works after CUDA on both paths [HW-own] (merged 8660934a) | antigravity | — | done |
 | T-M7A | PARTIAL (evidence merged c1d68f89): stock SEQ path verified; board-instantiated up/down scripts, strap/P0 inputs, timing/MRS/training, interlocks and rollback unresolved offline. Like T-M5B3, needs runtime evidence from stock | pi | — | parked pending the user's tracing decision |
 | T-M9A | DONE (report, merged 19b57012): 580 binds EVO v02_08 (DispIpHal 7; 0x9870/0x987d/0x927c/0x917x); nvdriver's modeset only drives NvDisplay (0xc370+) and stubs display on non-GSP GPUs; two NV0073 ids differ from 580 (0x00730107/0108). Next: EVO slice; unknowns need the lab (0x610018 value, SUPERVISOR/VPLL/SOR sequence, DCB port map) and a monitor | antigravity | — | done |
-| T-M2I | Remaining offline-derivable control replies (11 of 23 diffs vs latest capture) | antigravity | ctx_3d2857184275, worktree gp106-m2i-controls | dispatched |
+| T-M2I | DONE (merged 624d7b39 + orchestrator test fixes 03b3c5ca): 0x1f0, 0x202, 0x205, 0x208f1105, 0x2080a097 +0x488 now match stock; others blocked or moved to T-M2J/T-M2K (m2i-controls.md) | antigravity | — | done (offline; not yet on hardware) |
+| T-M2J | Live-value controls: 0x20801823 idx 3/6 and 0x20800406 accepted; 0x00800289 sent back (used X86_FEATURE_HYPERVISOR instead of 580's CPUID signature table + PCI checks) | antigravity | ctx_fb2bac1a67a7 (follow-up), worktree gp106-m2j-live-controls | fix requested |
+| T-M2H | DONE (report, merged ef08a08f): the 8 polls come from CUDA's scoped stall-service fallback; nvdriver has no GP106 async completion IRQ owner; the stock trace decides | pi | — | done |
+| T-M2K | GR context-buffer set/sizes (0x20801218: stock 0x98d000 vs 0x31f000) | pi | ctx_475b17d542d3, worktree gp106-m2k-gr-ctx | dispatched |
 | T-M2G | DONE (report only, merged 8efea895): stock user heap end 0x17b1d0000 on the contiguous branch; internal/reserved split not unique offline (two synthetic Unicorn cases); our signed shadow at 0x178000000 sits inside stock's user heap, so only a single ownership map can fix it. Implementation blocked on board inputs (the m2g lab checklist: mostly visible in the stock mmiotrace) and a capacity proof for dynamic VRAM | pi | — | done |
-| T-M2H | Interrupt latency REA: the 8 extra 0x20801702 (non-stall/completion delivery vs 580) | pi | ctx_0ec8a8ea25c2, worktree gp106-m2h-irq | dispatched |
 
 ## Pending user decision
 
@@ -90,3 +95,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 3. M2 leftovers (T-M2D): extra 0x503c alloc + its controls, 8x extra 0x20801702, 0x2080200a (stock OK vs ours 0x56), 0x2080014b (stock 0x57 for EEN/PBL); the heap-layout redesign.
 5. When pi is available again (~18:31): send it 'continue T-M5B3' (merge gp106/dev first) to dispatch ctx_c43487b06868. A session-only CronCreate reminder is set for 2026-12-05 18:37; it is lost if the orchestrator session ends, so a new session must do this step by hand.
 4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
+
+## Known upstream issues (not GP106 work)
+
+- `make check` fails in tools/generate_hardware.py on master: upstream 9f70f560 (repository rename) edited the hash-pinned abi/hardware/product-matrix.json without updating provenance.json (now 1dd424c2…, pinned 23204dec…). Every other make check step and the kernel gate pass. Report upstream; do not re-pin from the GP106 branch.
