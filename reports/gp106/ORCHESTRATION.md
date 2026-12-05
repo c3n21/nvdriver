@@ -13,7 +13,7 @@ Update this file at every checkpoint.
 |---|---|---|---|
 | Antigravity (Hydrogen) | `antigravity` | BUSY (T-M6B2; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
-| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:30: 5 h window 56 % used (resets 17:29 Europe/Rome), weekly 54 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
+| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
 
@@ -54,7 +54,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
-| T-M6B2 (dispatch ctx_be3dd3079d1f, worktree ~/orca/workspaces/nvdriver/gp106-m6b2-boost) | M6-core: core clocks to the stock P0 point via the PMU as 580 does (VOLT/CLK/VFE uploads, voltage pre-raise, core clock programming, VBIOS thermal guard), opt-in gp106_boost, MCLK stays at P8 | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m6b2-boost from gp106/dev | dispatched 2026-12-05 |
+| T-M6B2 (dispatch ctx_be3dd3079d1f, worktree ~/orca/workspaces/nvdriver/gp106-m6b2-boost) | M6-core: core clocks to the stock P0 point via the PMU as 580 does (VOLT/CLK/VFE uploads, voltage pre-raise, core clock programming, VBIOS thermal guard), opt-in gp106_boost, MCLK stays at P8 | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m6b2-boost from gp106/dev | in review: ea3f90d4 → a2998943 (compile fixes) → 5c592577 (VBIOS identity gate on the hardcoded 83/92 C limits); round 2 sent 14:50 (GP107 domain indices hardcoded in compute_operating_point, so the operating point fails on the real GP106 image; memory/video points must not be computed on GP106; 2 test fixes) |
 
 ## Next actionable steps (after the active tasks)
 
