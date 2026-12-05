@@ -301,7 +301,11 @@ pub fn gp106_boost_operating_point(
     };
     let rail = LogicRail {
         target_uv: gpc_point.1.voltage_uv,
-        minimum_uv: gpc_point.1.voltage_uv,
+        // Use the VBIOS minimum logic-rail floor (300 mV on GP106 P+0x6c)
+        // rather than target_uv, so apply_runtime_clock's
+        // `initial_uv < minimum_uv || initial_uv >= target_uv` check is not
+        // vacuously false.
+        minimum_uv: 300_000.min(gpc_point.1.voltage_uv),
     };
     Ok(OperatingPoint { clocks, rail })
 }

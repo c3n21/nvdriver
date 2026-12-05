@@ -51,6 +51,16 @@ Evidence tags:
 | `0x4c47_01f3` | Thermal guard state: `1` = armed (`max=92 °C`), `2` = tripped on overtemperature, `3` = tripped on PMU/sensor fault, `0` = disarmed & restored at teardown |
 | `0x4c47_01f4` | Thermal guard trip temperature (°C) or `NvStatus` on sensor read fault |
 | `0x4c47_01f5` | GP106 boost failure or refusal reason (`0x5642_0001` = bad BIT `'B'`, `0x5642_0002` = VBIOS version != `86.06.0E.00.6D`, `0x5642_0003` = PCI subsystem != `1458:3716`, else `NvStatus` or negative errno) |
+| `0x4c47_01f6` | `ThermalVid::from_groups` (`status`) or `expected_duty` (`0x0100_0000 \| status`) failure in `apply_runtime_clock` |
+| `0x4c47_01f7` | `read_vid` failure (`status`) or `expected_duty(initial_uv) != duty` mismatch (`duty`) |
+| `0x4c47_01f8` | `read_fll_requests` failure (`status`) |
+| `0x4c47_01f9` | `read_logic_voltage` (`0x0e/0x03`) failure (`status`) |
+| `0x4c47_01fa` | Baseline vs target check mismatch: observed `initial_uv` (µV) |
+| `0x4c47_01fb` | Baseline vs target check mismatch: observed `initial.gpc_khz` (kHz) |
+| `0x4c47_01fc` | `ClockPstates::from_rom_translated` failure (`status`) |
+| `0x4c47_01fd` | `ThermalGuard::arm` / `therm_provider` failure (`status`) |
+| `0x4c47_01fe` | `RuntimeClock::allocate` failure (`status`) |
+| `0x4c47_01ff` | GP106 failure-path baseline restore: `0` = FLL + voltage restored, `0x0100_0000 \| status` = FLL restore failed, `0x0200_0000 \| status` = voltage restore failed, `2` = invalid baseline VID |
 
 ---
 
@@ -76,3 +86,4 @@ Expected values vs stock 580.178.04:
 1. **`P+0x50` binary parser not yet REA'd:** `m6a-clock-rea.md` §5 established the exact `P+0x50` policy `[2]` thresholds (`target=83 °C`, `min=60 °C`, `max=92 °C`) from `vbios-prom.rom`, but not the `P+0x50` table header/stride offsets. The guard uses those REA-verified constants directly rather than guessing unverified struct offsets.
 2. **VPState `boost_index` (`3012 MHz` = 1506 MHz) vs Boost 3.0 peak (`1809.5 MHz`):** `gp106_boost_operating_point` follows `gp107_clock_transition::boost_operating_point` using `_nv013055rm`'s `boost_index` (`0` -> 1506 MHz base/boost floor on this VBIOS) rather than pushing to `P0.gpc.max_mhz` without a power-limit controller (`PMGR` `0x18`).
 3. **Host validation pending:** Per task rules, `cargo`/`make`/`nix` were not executed in this worker session and must be run by the orchestrator (`NV_RS_GP106_VBIOS=<path>` for the board-image tests).
+4. **First hardware run (`1bfce793`) root cause:** `gp106_boost_operating_point` set `LogicRail.minimum_uv = target_uv` (`762,500 uV`), making `apply_runtime_clock`'s `initial_uv < minimum_uv || initial_uv >= target_uv` check vacuously fail with `INVALID_STATE` (`0x40`) for every possible `initial_uv`, while `start_runtime_clock` ran `verify_clock_state` (which also failed with `0x40` because `VOLT_LOAD`/`CLK_LOAD`/`VFE_LOAD` had initialized FLL/VID registers from their pre-PMU boot state) before logging `0x4c47_01b5`. Fixed by setting `minimum_uv = 300_000.min(target_uv)` (VBIOS `P+0x6c` rail min), logging `0x4c47_01b5` + `0x4c47_01f6..01fe` before cleanup, and restoring baseline FLLs then voltage (`0x4c47_01ff`) on GP106 failure.

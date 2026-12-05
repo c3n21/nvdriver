@@ -1035,11 +1035,18 @@ impl Session {
         let baseline = read_clock_state(io.aperture.guard)
             .map_err(|status| StartError::Init(errno(status)))?;
         let mut vfe_touched = false;
+        let is_gp106 = board.clock.is_gp106;
         let result =
             Self::configure_runtime_clock(&mut io, &mut self.transport, board, &mut vfe_touched);
         match result {
             Ok(clock) => Ok(clock),
             Err(error) => {
+                // Always log the original error before cleanup so a cleanup
+                // failure (0x4c47_01b6) cannot hide it.
+                io.note(0x4c47_01b5, error as u32);
+                if is_gp106 && vfe_touched {
+                    Self::restore_gp106_baseline(&mut io, &mut self.transport, &baseline);
+                }
                 let cleanup = if vfe_touched {
                     BoardGroups::set_vfe_active(&mut io, &mut self.transport, false)
                 } else {
@@ -1055,10 +1062,71 @@ impl Session {
                 // upload. Reset and verify the Falcon with its backing still
                 // reserved if the queue can no longer acknowledge detach.
                 self.reset_on_stop = !vfe_touched && self.transport.has_failed();
-                io.note(0x4c47_01b5, error as u32);
                 Err(StartError::Init(error))
             }
         }
+    }
+
+    /// Best-effort reverse-order restore of GP106 FLL clocks then logic-rail
+    /// voltage to the pre-boost `baseline` snapshot on `configure_runtime_clock`
+    /// failure (580's reverse order: clocks first, then voltage).
+    #[inline(never)]
+    fn restore_gp106_baseline(
+        io: &mut PmuIo<'_, '_>,
+        transport: &mut pmu_fbq::Transport,
+        baseline: &[u32; 10],
+    ) {
+        if transport.has_failed() {
+            io.note(0x4c47_01ff, INVALID_STATE.0);
+            return;
+        }
+        let Ok(mut packet_buf) = ImageBuffer::allocate(gp107_clock_transition::REQUEST_BYTES)
+        else {
+            io.note(0x4c47_01ff, NvStatus::INSUFFICIENT_RESOURCES.0);
+            return;
+        };
+        let Ok(packet): Result<&mut [u8; gp107_clock_transition::REQUEST_BYTES], _> =
+            packet_buf.bytes_mut().try_into()
+        else {
+            return;
+        };
+        let vid_period = baseline[0] & 0x0fff;
+        let vid_duty = baseline[1] & 0x0fff;
+        let baseline_uv = if vid_period != 0 && vid_duty <= vid_period {
+            300_000 + (vid_duty as u64 * 1_000_000 / vid_period as u64) as u32
+        } else {
+            io.note(0x4c47_01ff, 2);
+            return;
+        };
+        let rail = LogicRail {
+            target_uv: baseline_uv,
+            minimum_uv: baseline_uv,
+        };
+        let fll_khz = |word: u32| -> u32 {
+            let coeff = (word >> 4) & 0x1ff;
+            if coeff == 0 {
+                0
+            } else {
+                (u64::from(coeff) * 405 / 16) as u32 * 1000
+            }
+        };
+        let clocks = FllClocks {
+            gpc_khz: fll_khz(baseline[3]),
+            xbar_khz: fll_khz(baseline[7]),
+            sys_khz: fll_khz(baseline[9]),
+        };
+        if clocks.gpc_khz != 0 && clocks.xbar_khz != 0 && clocks.sys_khz != 0 {
+            let point = OperatingPoint { clocks, rail };
+            if let Err(status) = BoardGroups::request_fll(io, transport, point, false, packet) {
+                io.note(0x4c47_01ff, 0x0100_0000 | (status.0 & 0xff_ffff));
+                return;
+            }
+        }
+        if let Err(status) = BoardGroups::set_logic_voltage(io, transport, rail, packet) {
+            io.note(0x4c47_01ff, 0x0200_0000 | (status.0 & 0xff_ffff));
+            return;
+        }
+        io.note(0x4c47_01ff, 0);
     }
 
     #[inline(never)]
@@ -1086,17 +1154,42 @@ impl Session {
     ) -> Result<RuntimeClock, NvStatus> {
         BoardGroups::read_clock_curve(io, transport, status)?;
         let point = BoardGroups::note_operating_point(io, tables, tables.fll, status)?;
-        let vid = gp107_voltage::ThermalVid::from_groups(board.voltage.bytes())?;
-        vid.expected_duty(point.rail.target_uv)?;
-        let (duty, initial_uv) = BoardGroups::read_vid(io, &vid)?;
-        let initial = BoardGroups::read_fll_requests(io, tables.fll)?;
-        if initial_uv != BoardGroups::read_logic_voltage(io, transport)?
+        let vid = gp107_voltage::ThermalVid::from_groups(board.voltage.bytes()).inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f6, s.0);
+            }
+        })?;
+        vid.expected_duty(point.rail.target_uv).inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f6, 0x0100_0000 | (s.0 & 0xff_ffff));
+            }
+        })?;
+        let (duty, initial_uv) = BoardGroups::read_vid(io, &vid).inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f7, s.0);
+            }
+        })?;
+        let initial = BoardGroups::read_fll_requests(io, tables.fll).inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f8, s.0);
+            }
+        })?;
+        let logic_uv = BoardGroups::read_logic_voltage(io, transport).inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f9, s.0);
+            }
+        })?;
+        if initial_uv != logic_uv
             || initial_uv < point.rail.minimum_uv
             || initial_uv >= point.rail.target_uv
             || initial.gpc_khz >= point.clocks.gpc_khz
             || initial.xbar_khz > point.clocks.xbar_khz
             || initial.sys_khz > point.clocks.sys_khz
         {
+            if tables.is_gp106 {
+                io.note(0x4c47_01fa, initial_uv);
+                io.note(0x4c47_01fb, initial.gpc_khz);
+            }
             return Err(INVALID_STATE);
         }
         let baseline = OperatingPoint {
@@ -1107,6 +1200,9 @@ impl Session {
             },
         };
         if vid.expected_duty(initial_uv)? != duty {
+            if tables.is_gp106 {
+                io.note(0x4c47_01f7, duty);
+            }
             return Err(INVALID_STATE);
         }
         let levels = if tables.is_gp106 {
@@ -1114,12 +1210,18 @@ impl Session {
                 tables.rom,
                 tables.pointers,
                 gp107_clock_pstate::VpstateHeaderVersion::Len0x10,
-            )?
+            )
+            .inspect_err(|s| io.note(0x4c47_01fc, s.0))?
         } else {
             gp107_clock_pstate::ClockPstates::from_rom(tables.rom)?
         };
         let thermal_guard = if tables.is_gp106 {
-            let guard = gp106_therm::ThermalGuard::arm(tables.therm_provider.ok_or(INVALID_STATE)?)?;
+            let provider = tables.therm_provider.ok_or_else(|| {
+                io.note(0x4c47_01fd, INVALID_STATE.0);
+                INVALID_STATE
+            })?;
+            let guard = gp106_therm::ThermalGuard::arm(provider)
+                .inspect_err(|s| io.note(0x4c47_01fd, s.0))?;
             io.note(0x4c47_01f3, 1);
             Some(guard)
         } else {
@@ -1133,6 +1235,11 @@ impl Session {
             levels.highest_target(),
             thermal_guard,
         )
+        .inspect_err(|s| {
+            if tables.is_gp106 {
+                io.note(0x4c47_01fe, s.0);
+            }
+        })
     }
 
     #[inline(never)]
