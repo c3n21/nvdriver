@@ -44,6 +44,8 @@ pub mod ctxsw_dump;
 pub mod display;
 pub mod display_kms;
 pub mod display_outputs;
+#[cfg(test)]
+mod display_topology_vectors;
 pub mod dp_aux;
 pub mod drm_peermem;
 pub mod ecc_poison;
