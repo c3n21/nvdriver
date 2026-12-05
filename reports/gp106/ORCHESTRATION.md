@@ -54,12 +54,12 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
-| T-M6B2 | M6-core: core clocks to the stock P0 point via the PMU as 580 does (VOLT/CLK/VFE uploads, voltage pre-raise, core clock programming, VBIOS thermal guard), opt-in gp106_boost, MCLK stays at P8 | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m6b2-boost from gp106/dev | dispatched 2026-12-05 |
+| T-M6B2 (dispatch ctx_be3dd3079d1f, worktree ~/orca/workspaces/nvdriver/gp106-m6b2-boost) | M6-core: core clocks to the stock P0 point via the PMU as 580 does (VOLT/CLK/VFE uploads, voltage pre-raise, core clock programming, VBIOS thermal guard), opt-in gp106_boost, MCLK stays at P8 | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m6b2-boost from gp106/dev | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
 1. Review T-M5B, merge, and run it on hardware (`gp106_pmu=1`) against stock's 0x2080a613 reply and ~11.8 W idle.
 2. T-M6B2 (next, after T-M5B2 releases the PMU files): wire the M6-core slice from m6a-clock-rea.md §7 (VOLT/CLK/VFE/THERM upload, a core-only P0 NAFLL point, VBIOS thermal guard; MCLK stays at P8), opt-in `gp106_boost`, offline first.
 3. M2 leftovers (T-M2D): extra 0x503c alloc + its controls, 8x extra 0x20801702, 0x2080200a (stock OK vs ours 0x56), 0x2080014b (stock 0x57 for EEN/PBL); the heap-layout redesign.
-5. When pi is available again (~18:31): send it 'continue T-M5B3' (rebase on gp106/dev first).
+5. When pi is available again (~18:31): send it 'continue T-M5B3' (merge gp106/dev first) to dispatch ctx_c43487b06868. A session-only CronCreate reminder is set for 2026-12-05 18:37; it is lost if the orchestrator session ends, so a new session must do this step by hand.
 4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
