@@ -176,8 +176,9 @@ int main(void)
     CHECK(control(fd, client, client, 0xd04, words, 12, &status) == 0 && status == 0);
     words[2] = 8;
     CHECK(control(fd, client, client, 0xd04, words, 12, &status) == 0 && status == 0x1f);
+    /* 0x1f0: bit 3 = IMEX channels supported; stock nv-reg.h:998 defaults NVreg_ImexChannelCount to 2048. */
     words[0] = 0xa5a5a5a5;
-    CHECK(control(fd, client, client, 0x1f0, words, 4, &status) == 0 && status == 0 && words[0] == 1);
+    CHECK(control(fd, client, client, 0x1f0, words, 4, &status) == 0 && status == 0 && words[0] == 9);
     memset(words, 0xa5, sizeof words);
     CHECK(control(fd, client, client, 0x214, words, 384, &status) == 0 && status == 0);
     CHECK(words[0] == gpu && words[1] == 0xffffffff && words[31] == 0xffffffff);
@@ -257,7 +258,8 @@ int main(void)
     CHECK(words[0] == gpu && words[1] == 0xffffffff);
     memset(words, 0xa5, sizeof words); words[0] = gpu;
     CHECK(control(fd, client, client, 0x205, words, 32, &status) == 0 && status == 0);
-    CHECK(words[1] == 0 && words[2] == 0 && words[3] == 0 && words[4] == 0 && words[5] == gpu && words[6] == 0 && words[7] == 0xffffffff);
+    /* +0x10 sliStatus: 580 _nv000797rm sets GPU+0x1e50 |= 1 on a single-GPU attach. */
+    CHECK(words[1] == 0 && words[2] == 0 && words[3] == 0 && words[4] == 1 && words[5] == gpu && words[6] == 0 && words[7] == 0xffffffff);
     memset(words, 0xff, sizeof words); words[0] = gpu;
     CHECK(control(fd, client, client, 0x216, words, 128, &status) == 0 && status == 0);
     words[0] = 0x7777;
@@ -403,7 +405,8 @@ int main(void)
     words[0] = 0xa5a5a5a5;
     CHECK(control(fd, client, hdev, 0x800280, words, 4, &status) == 0 && status == 0 && words[0] == 1);
     memset(words, 0xa5, 8);
-    CHECK(control(fd, client, hdev, 0x800289, words, 8, &status) == 0 && status == 0 && words[0] == 0 && words[1] == 0xa5a5a500);
+    /* KVM guest: 580's CPUID hypervisor table matches "KVMKVMKVM", so mode 1 (PASSTHRU), as stock reports in a KVM VFIO guest. */
+    CHECK(control(fd, client, hdev, 0x800289, words, 8, &status) == 0 && status == 0 && words[0] == 1 && words[1] == 0xa5a5a500);
     memset(words, 0xa5, 16);
     CHECK(control(fd, client, hsub, 0x20801701, words, 16, &status) == 0 && status == 0);
     CHECK(words[0] == 0x140 && words[1] == 0 && words[2] == 0xa1 && words[3] == 0);

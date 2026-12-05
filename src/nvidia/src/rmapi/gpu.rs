@@ -3152,9 +3152,9 @@ pub fn detect_passthru_from_cpuid(
     is_virtual: bool,
 ) -> bool {
     const TABLE: [&[u8; 12]; 4] = [
-        b"XenVMMXenVMM",   // _nv061396rm (.rodata+0x4c421c4) -> _nv013227rm (0xc74f0)
-        b"VMwareVMware",   // _nv060648rm (.rodata+0x4c421f0) -> _nv013224rm (0xc7630)
-        b"Microsoft Hv",   // _nv036611rm (.rodata+0x4c421dc) -> _nv012298rm (0xc7530)
+        b"XenVMMXenVMM",    // _nv061396rm (.rodata+0x4c421c4) -> _nv013227rm (0xc74f0)
+        b"VMwareVMware",    // _nv060648rm (.rodata+0x4c421f0) -> _nv013224rm (0xc7630)
+        b"Microsoft Hv",    // _nv036611rm (.rodata+0x4c421dc) -> _nv012298rm (0xc7530)
         b"KVMKVMKVM\0\0\0", // _nv042391rm (.rodata+0xeff)       -> 0xc7510
     ];
     if is_vgx_hyper || is_virtual {
