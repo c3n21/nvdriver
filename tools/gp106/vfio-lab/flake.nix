@@ -47,9 +47,15 @@
           system.name = "gp106-lab";
           system.stateVersion = "26.11";
           nixpkgs.config.allowUnfree = true;
-          boot.kernelPackages = pkgs.linuxPackages_zen;
+          # The trace arm needs CONFIG_MMIOTRACE, which no stock nixpkgs kernel enables; it gets its own
+          # lab-only guest kernel. Every other arm keeps the host's zen kernel.
+          boot.kernelPackages = if arm == "trace"
+            then pkgs.linuxPackagesFor (pkgs.linux.override {
+              structuredExtraConfig = with lib.kernel; { MMIOTRACE = yes; };
+            })
+            else pkgs.linuxPackages_zen;
           boot.blacklistedKernelModules = [ "nouveau" "nvidiafb" ];
-          boot.extraModulePackages = lib.optional (arm == "stock") stock.mod;
+          boot.extraModulePackages = lib.optional (arm == "stock" || arm == "trace") stock.mod;
           boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ];
           networking.hostName = "gp106-lab";
           networking.firewall.enable = false;
@@ -106,9 +112,12 @@
   in {
     nixosConfigurations.stock = guest "stock";
     nixosConfigurations.rust = guest "rust";
+    # Stock 580.178.04 under in-guest mmiotrace (approved by the user on 2026-12-05).
+    nixosConfigurations.trace = guest "trace";
     packages.${system} = {
       stock-vm = self.nixosConfigurations.stock.config.system.build.vm;
       rust-vm = self.nixosConfigurations.rust.config.system.build.vm;
+      trace-vm = self.nixosConfigurations.trace.config.system.build.vm;
     };
   };
 }

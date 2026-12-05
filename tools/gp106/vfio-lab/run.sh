@@ -42,7 +42,7 @@ rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/g106lab   # virtiofsd socket paths mus
 rm -rf "$rt"; mkdir -p "$rt"
 set +e
 ( cd "$res" && LAB_RESULTS=$res LAB_NVDRIVER=$kernel_open LAB_FIRMWARE=${LAB_FIRMWARE:-$HOME/nvdriver-ref/firmware} TMPDIR=$rt \
-    timeout -k 30 900 "$vm/bin/run-gp106-lab-vm" >"$res/serial.log" 2>&1 )
+    timeout -k 30 "${LAB_TIMEOUT:-900}" "$vm/bin/run-gp106-lab-vm" >"$res/serial.log" 2>&1 )
 rc=$?
 set -e
 {

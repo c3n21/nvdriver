@@ -160,3 +160,8 @@ Each entry is written before the run and completed after it.
 - **Outcome [HW-own] (20261205-224626 plain, 20261205-224743 boost):** both clean (taint unchanged, host_after=ok), CUDA
   verified, **rmmod rc=0 on both paths** (before: "in use" in every run). Unload mailbox 4c470033=0x1d; WPR before
   (0036/0037) = 0x1ffffe/0, after (0038/0039) = 0xfffe/0 (inactive); no 4c47003f. Merged.
+
+## 2026-12-05 — decision: in-guest mmiotrace of stock 580 approved by the user
+- Scope: the disposable VFIO guest only (the host never loads the stock driver). Captures module load + PMU boot, nvidia-smi
+  (PMGR power-monitor start, 0x2080a613) and a short CUDA load (memory P8 -> P0, SEQ scripts), with trace markers between
+  phases. Lab-only guest kernel with CONFIG_MMIOTRACE (nixpkgs `linux` + MMIOTRACE=y).

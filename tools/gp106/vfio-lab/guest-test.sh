@@ -52,6 +52,37 @@ stock)
     run lspci_after 20 lspci -nnvvv -s "$BDF"
     run smi_after 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE
     ;;
+trace)
+    # Stock 580.178.04 under mmiotrace (approved 2026-12-05). Covers: module load + PMU boot,
+    # nvidia-smi (PMGR power-monitor start + 0x2080a613), and a short CUDA load that makes stock
+    # switch memory P8 -> P0 (SEQ scripts). Guest-only; mmiotrace takes the other CPUs offline.
+    export LD_LIBRARY_PATH="$NV_LIB"
+    T=/sys/kernel/tracing
+    [ -d "$T" ] || mount -t tracefs nodev "$T"
+    echo 131072 >"$T/buffer_size_kb"
+    echo mmiotrace >"$T/current_tracer"
+    cat "$T/trace_pipe" >"$R/mmiotrace.txt" &
+    TP=$!
+    log "mmiotrace on (tracer=$(cat $T/current_tracer))"
+    echo "MARK modprobe" >"$T/trace_marker"
+    run modprobe 120 modprobe nvidia NVreg_EnableGpuFirmware=0 || { dmesg >"$R/dmesg.txt"; }
+    run modprobe_uvm 60 modprobe nvidia-uvm
+    nvidia-modprobe -c 0 -u >/dev/null 2>&1
+    echo "MARK smi_q" >"$T/trace_marker"
+    run smi_q 180 nvidia-smi -q
+    echo "MARK smi_power" >"$T/trace_marker"
+    run smi_power 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
+    echo "MARK cuda" >"$T/trace_marker"
+    run baseline 600 gp106_baseline 2
+    echo "MARK smi_after" >"$T/trace_marker"
+    run smi_after 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
+    echo "MARK end" >"$T/trace_marker"
+    echo nop >"$T/current_tracer"
+    sleep 2
+    kill "$TP" 2>/dev/null
+    cat "$T/per_cpu"/cpu*/stats >"$R/trace-stats.txt" 2>/dev/null
+    log "mmiotrace off: $(wc -l <"$R/mmiotrace.txt") lines"
+    ;;
 rust)
     # Same load and node layout as tools/vm/run_vfio_guest.py --driver rust.
     export LD_LIBRARY_PATH="$NV_LIB"

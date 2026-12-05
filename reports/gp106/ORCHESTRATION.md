@@ -71,7 +71,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Pending user decision
 
-- Runtime observation of stock 580 in the disposable VFIO guest (in-guest mmiotrace / PMU-traffic capture of the original driver) to close T-M5B3 (PMGR load order) and T-M7A (board MCLK scripts). AGENTS.md requires explicit confirmation for tracing the original driver. Asked 2026-12-05.
+- APPROVED by the user on 2026-12-05 ("Yes"): trace stock 580 inside the disposable VFIO guest (in-guest mmiotrace) to close T-M5B3 (PMGR load order) and T-M7A (board MCLK scripts). Lab: `trace` arm (tools/gp106/vfio-lab; lab-only guest kernel with CONFIG_MMIOTRACE, since no stock nixpkgs kernel has it), run with `LAB_TIMEOUT=2400 tools/gp106/vfio-lab/run.sh trace <label>`.
 - Monitor on the GTX 1060 for display testing (M9).
 
 ## Queued
