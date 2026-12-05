@@ -5,14 +5,14 @@ Update this file at every checkpoint.
 
 ## Execution mode
 
-`SELF_EXECUTION` from 17:49 until a worker comes back (both external workers rate-limited: antigravity until ~18:29, pi until ~18:31). Normally `DELEGATING`: the orchestrator (Claude) does planning, review, validation, integration and hardware runs. External workers run through Orca (`$ORCA_CLI_COMMAND orchestration worker-start --environment local --agent <id>`).
+`DELEGATING` (again since 2026-12-05 22:35): the orchestrator (Claude) does planning, review, validation, integration and hardware runs. External workers run through Orca (`$ORCA_CLI_COMMAND orchestration worker-start --environment local --agent <id>`).
 
 ## Workers
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | RATE_LIMITED since 17:49 ('Individual quota reached', resets ~18:29). T-M2E dispatch ctx_feee4ab36b2c open, no work done yet; a session-only reminder at 18:33 sends it 'item 2 (rmmod) only' | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
-| pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2E item 2, rmmod; dispatch ctx_feee4ab36b2c; resumed 22:35) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M5B3 retry, dispatch ctx_660bda474cd0, resumed 22:35) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -44,6 +44,9 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 - 2026-12-05 board power: no "monitor-only" PMGR subset (580 never sends one, and its safety could only be argued from missing evidence). Replicate stock's complete PMGR load with the board's VBIOS policy limits (180 W default) and handle PMU events fail-safe.
 
 ## Routing lessons
+
+- Session-only CronCreate reminders fire only while the orchestrator session is idle; the 18:33/18:37 resumes on 2026-12-05 never fired, and both workers sat idle until 22:30. Check worker state at every wake-up rather than relying on reminders.
+- A pi dispatch whose last turn failed on a rate limit does not take `send` messages ("delivery waits until a person continues the chat"). worker-stop it (the worktree is kept), then `worker-start --task <task> --retry-of <dispatch> --worktree path:<worktree>`, then send the resume note to the new dispatch.
 
 - antigravity: strong at REA analysis and producing a large code change in one pass. It twice ended its turn while a long-running build or test was still running (T-M6B1), and it never ran its own new unit tests, so 5 of them were broken: hand-built BIT headers at offset 0, which is the not-found sentinel. For tasks that end in long validation, either tell it to finish validation in the foreground before reporting, or plan to validate in-house.
 - antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4).
