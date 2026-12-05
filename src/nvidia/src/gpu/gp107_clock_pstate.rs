@@ -273,6 +273,27 @@ impl<'a> ClockPstates<'a> {
             frequency_mhz: u32::from(value) * 4,
         })
     }
+
+    /// Return the nominal clock in a 4-byte VPState domain slot of the selected
+    /// boost row using `_nv013055rm`'s 14-bit encoding (`packed & 0x3fff`).
+    pub fn boost_vpstate_clock(&self, domain_slot: usize) -> Option<BoostClock> {
+        if domain_slot >= VPSTATE_DOMAINS {
+            return None;
+        }
+        let pstate_id = 0xfu8.checked_sub(self.boost_record[0])?;
+        let offset = 1 + domain_slot * VPSTATE_DOMAIN_BYTES;
+        let packed = u32::from_le_bytes([
+            self.boost_record[offset],
+            self.boost_record[offset + 1],
+            self.boost_record[offset + 2],
+            self.boost_record[offset + 3],
+        ]);
+        let nominal = (packed & FREQUENCY_MASK) as u16;
+        (nominal != 0).then_some(BoostClock {
+            pstate_id,
+            frequency_mhz: u32::from(nominal),
+        })
+    }
 }
 
 #[cfg(test)]

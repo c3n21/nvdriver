@@ -5,7 +5,7 @@ use super::{
     gp107_clock_fll::{self, LUT_POINTS},
     gp107_clock_points::{evaluated_point, VfPair},
     gp107_clock_programs::ClockPrograms,
-    gp107_clock_pstate::{ClockBounds, ClockPstates},
+    gp107_clock_pstate::{BoostClock, ClockBounds, ClockPstates, VpstateHeaderVersion},
 };
 use nv_rs_abi::NvStatus;
 
@@ -176,35 +176,32 @@ fn slave_frequency(
     Ok(frequency * 1000)
 }
 
-/// Derive GP107's active FLL target using the board's boost request and
-/// the actual signed-firmware results. This does not program a clock.
-pub fn boost_operating_point(
-    rom: &[u8],
+fn compute_operating_point(
+    pstates: &ClockPstates<'_>,
+    domains: &ClockDomains<'_>,
+    programs: &ClockPrograms<'_>,
+    boost: BoostClock,
     fll: &[u8],
     status: &[u8],
 ) -> Result<OperatingPoint, NvStatus> {
-    let pstates = ClockPstates::from_rom(rom)?;
-    let boost = pstates.boost_clock(0).ok_or(NvStatus::NOT_SUPPORTED)?;
     let active = pstates
         .state_by_id(boost.pstate_id)
         .ok_or(NvStatus::NOT_SUPPORTED)?;
-    let domains = ClockDomains::from_rom(rom)?;
-    let programs = ClockPrograms::from_rom(rom)?;
     let gpc = active.clocks[usize::from(GPC_DOMAIN)];
     let requested_mhz = u16::try_from(boost.frequency_mhz).map_err(|_| NvStatus::NOT_SUPPORTED)?;
     if !(gpc.min_mhz..=gpc.max_mhz).contains(&requested_mhz) {
         return Err(NvStatus::NOT_SUPPORTED);
     }
-    let gpc_point = point_at_or_above(&domains, &programs, status, GPC_DOMAIN, requested_mhz)?;
+    let gpc_point = point_at_or_above(domains, programs, status, GPC_DOMAIN, requested_mhz)?;
     if gpc_point.1.frequency_mhz > gpc.max_mhz {
         return Err(NvStatus::NOT_SUPPORTED);
     }
     // The logic-rail floor also covers the independent video and memory
-    // clock programs in NVIDIA's GP107 active descriptor.
+    // clock programs in NVIDIA's Pascal active descriptor.
     let memory = active.clocks[usize::from(MEMORY_DOMAIN)].nominal_mhz;
     let video = active.clocks[usize::from(VIDEO_DOMAIN)].max_mhz;
-    let memory_point = point_at_or_above(&domains, &programs, status, MEMORY_DOMAIN, memory)?;
-    let video_point = point_at_or_above(&domains, &programs, status, VIDEO_DOMAIN, video)?;
+    let memory_point = point_at_or_above(domains, programs, status, MEMORY_DOMAIN, memory)?;
+    let video_point = point_at_or_above(domains, programs, status, VIDEO_DOMAIN, video)?;
     let slave = |domain, mask| {
         let master_index = domains
             .domains()
@@ -239,6 +236,37 @@ pub fn boost_operating_point(
         minimum_uv,
     };
     Ok(OperatingPoint { clocks, rail })
+}
+
+/// Derive GP107's active FLL target using the board's boost request and
+/// the actual signed-firmware results. This does not program a clock.
+pub fn boost_operating_point(
+    rom: &[u8],
+    fll: &[u8],
+    status: &[u8],
+) -> Result<OperatingPoint, NvStatus> {
+    let pstates = ClockPstates::from_rom(rom)?;
+    let boost = pstates.boost_clock(0).ok_or(NvStatus::NOT_SUPPORTED)?;
+    let domains = ClockDomains::from_rom(rom)?;
+    let programs = ClockPrograms::from_rom(rom)?;
+    compute_operating_point(&pstates, &domains, &programs, boost, fll, status)
+}
+
+/// Derive GP106's active P0 FLL target from a translated PROM image using
+/// `_nv013055rm` (`P+0x38` v2.0 `0x10`-byte header) and the evaluated VF curve.
+pub fn gp106_boost_operating_point(
+    rom: &[u8],
+    pointers: (u32, u32),
+    fll: &[u8],
+    status: &[u8],
+) -> Result<OperatingPoint, NvStatus> {
+    let pstates = ClockPstates::from_rom_translated(rom, pointers, VpstateHeaderVersion::Len0x10)?;
+    let boost = pstates
+        .boost_vpstate_clock(0)
+        .ok_or(NvStatus::NOT_SUPPORTED)?;
+    let domains = ClockDomains::from_rom_translated(rom, pointers)?;
+    let programs = ClockPrograms::from_rom_translated(rom, pointers)?;
+    compute_operating_point(&pstates, &domains, &programs, boost, fll, status)
 }
 
 #[cfg(test)]
@@ -398,5 +426,37 @@ mod tests {
             active.clocks[usize::from(MEMORY_DOMAIN)].nominal_mhz,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn voltage_and_clock_requests_match_580_v1_layout() {
+        let rail = LogicRail {
+            target_uv: 1_050_000,
+            minimum_uv: 800_000,
+        };
+        let mut packet = [0u8; REQUEST_BYTES];
+        rail.voltage_request(VoltageAction::Validate, &mut packet).unwrap();
+        // _nv060973rm: unit 0x0e, cmd 0x05 (VOLT_SET_VOLTAGE), size 0xd8, client 1, rails 1.
+        assert_eq!(packet[1], 0x0e);
+        assert_eq!(packet[2], 0x05);
+        assert_eq!(packet[0x10], 1);
+        assert_eq!(packet[0x14], 1);
+        assert_eq!(u32::from_le_bytes(packet[0x1c..0x20].try_into().unwrap()), 1_050_000);
+        assert_eq!(u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()), 800_000);
+
+        let clocks = FllClocks {
+            gpc_khz: 1_506_000,
+            xbar_khz: 1_400_000,
+            sys_khz: 1_400_000,
+        };
+        clocks.clock_request(rail, true, &mut packet).unwrap();
+        assert_eq!(packet[1], 0x0d);
+        assert_eq!(packet[2], 0x0b);
+        assert_eq!(packet[0x10], 3);
+        // Ascending: GPC first (0x14), XBAR second (0x20), SYS third (0x2c).
+        assert_eq!(u32::from_le_bytes(packet[0x14..0x18].try_into().unwrap()), GPC2CLK);
+        assert_eq!(u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()), XBAR2CLK);
+        assert_eq!(u32::from_le_bytes(packet[0x2c..0x30].try_into().unwrap()), SYS2CLK);
+        assert_eq!(packet[0xa4], 1);
     }
 }

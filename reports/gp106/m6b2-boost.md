@@ -1,0 +1,78 @@
+# M6B2: GP106 M6-Core Boost Slice (Opt-In)
+
+Target: NVIDIA GeForce GTX 1060 6GB (`10de:1c03`, subsystem `1458:3716`), GP106 (chip HAL `0x20`).
+Reference binary: `nv-kernel.o_binary` 580.178.04 (`nvk580.dis`).
+Implementation scope: offline code + host tests; no hardware, no `/dev/nvidia*`, no module loading.
+
+Evidence tags:
+- **[D]** static disassembly (`nvk580.dis` of `nv-kernel.o_binary`, documented in [m6a-clock-rea.md](m6a-clock-rea.md) & [m6b1-parsers.md](m6b1-parsers.md))
+- **[E]** original 580.178.04 instructions executed under Unicorn (`tools/gp106/clock_perf_hal_diff.py`)
+- **[A]** call-site / control-flow order derived from disassembly
+- **[O]** observed stock 580.178.04 behaviour or decoded `vbios-prom.rom` (`86.06.0E.00.6D`)
+- **[I]** inference
+
+---
+
+## 1. Admission & Prerequisites
+
+- Module parameter `gp106_boost` (`bool`, mode `0400`, default `0`) in `kernel-open/nvidia/gpu_owner.c` / `gpu_owner.h`.
+- Enforced by `nv_rs_core::gpu::gp10x_pmu_admission::gp106_boost_admitted`:
+  - Requires `ChipId::Gp106`, `gp106_pmu=1`, and `gp106_vbios_prom=1`.
+  - If `gp106_boost=1` without `gp106_pmu=1` and `gp106_vbios_prom=1`, refuses with bring-up note `0x4c47_01f0` (`1` = missing `gp106_pmu`, `2` = missing `gp106_vbios_prom`, `3` = missing both) and leaves clocks at boot defaults.
+  - GP107 (`gp107_pmu_runtime_clock_control`) and GP102 behaviour are unchanged.
+
+---
+
+## 2. 580 Evidence for Payloads, Command IDs, Order & Registers
+
+| Step | 580 Source / Evidence | Unit / Cmd / Surface / Register | GP106 Implementation |
+|---|---|---|---|
+| PMU LS image | `_nv052098rm` (`0x1143768`) `[E]` | Identical PMU LS image across GP106 and GP107 `[E]` | `gp10x_pmu_admission::GP106` + `gp107_pmu::Session` |
+| PROM acquisition | `_nv059933rm` source 3 + `_nv059988rm` (`124c`/`1250`) `[D]` | `nv_rs_rom_lab_copy` + `prom_pointers` (`0x11000`, `0xf000` `[O]`) | `gp106_vbios::copy_prom_image` -> `BoardGroups::from_gp106_prom` |
+| VFE upload | `P+0x20` (`_nv000251rm` / `_nv060933rm` / `_nv060918rm`) `[D]` | Unit `0x13`: class `0x19` (`0x1a23b0`), class `0x1a` (`0x15a2a0`) `[D]`, `[E]` | `ClockVfe::from_rom_translated` -> `VFE_GROUPS` |
+| VOLT upload & load | `OBJVOLT` identical `[E]`; `_nv060941rm` / `_nv060968rm` / `_nv060945rm` `[D]` | Unit `0x0e`: `0x13` (`0x1e4b50`), `0x12` (`0x1e5770`), `0x14` (`0x1e5360`), `VOLT_LOAD` (`0x0e/0x01`), `VOLT_RAIL_GET_VOLTAGE` (`0x0e/0x03`) `[D]`, `[E]` | `gp107_voltage::serialize_groups` (`P+0x68/6c/70 < 0xf000` `[O]`) -> `BoardGroups::load_voltage` |
+| THERM upload | `Therm` identical `[E]`; `P+0x14/48` (`_nv059422rm`) `[D]` | Unit `0x14`: `0x22` (`0x03c4b0`), `0x23` (`0x0394b0`) `[D]`, `[E]` | `ClockThermal::from_rom_translated` -> `THERMAL_GROUPS` |
+| CLK upload & VIN load | `ClockManager` programming slots identical `[E]`; `C+0x08/0c/10/14/18` `[D]` | Unit `0x0d`: classes `1..=6` (`0x079d30`, `0x07f3f0`, `0x079500`, `0x07ebc0`, `0x08a370`, `0x07cfa0`), `CLK_LOAD` (`0x0d/0x0a`, subtype 2) `[D]`, `[E]` | `ClockDomains::from_rom_translated`, `ClockPrograms::from_rom_translated`, `gp107_clock_vin`, `gp107_clock_fll` (`FllTableFormat::GP106`), `gp107_clock_points`, `gp107_clock_control` (`ControllerTableFormat::GP106` -> empty `BOARDOBJGRP_E32`) |
+| VFE activate & VF curve read | `_nv050799rm` (`0x8675e0`) `[D]` | `VFE_LOAD` (`0x13/0x02`, `size 0x14`, `[0x10]=1`), class `0x05` copy-out at `0x0b8c50` `[D]`, `[E]` | `BoardGroups::set_vfe_active(..., true)` -> `BoardGroups::read_clock_curve` |
+| P0 target computation | `_nv000271rm` (`0x282a20`), `_nv013055rm` (`0x27ea40`, `P+0x38` `header_len=0x10`), `_nv020084rm` (`0x1d73b0`) `[D]` | `P+0x00` P0 bounds + `P+0x38` `boost_index` 14-bit `nominal` + evaluated VF curve `[D]` | `gp107_clock_transition::gp106_boost_operating_point` (bounded by `P0.gpc.min_mhz..=P0.gpc.max_mhz`) |
+| Voltage pre-raise & verify | `_nv050280rm` (`0x894ed0`) -> `_nv060973rm` (`0x9c6060`) `[D]`, `[A]` | `VOLT_SET_VOLTAGE` (`0x0e/0x05` validate + `0x0e/0x02` set, `size 0xd8`), verify PWM_VID `0x20340`/`0x20344` + `0x0e/0x03` `[D]`, `[O]` | `BoardGroups::set_verified_voltage` |
+| Core-domain clock program & verify | `_nv050280rm` -> `_nv021137rm` -> `_nv021141rm` -> `_nv020470rm` `[D]`, `[A]` | `0x0d/0x0b` (`GPC2CLK=0x1000`, `XBAR2CLK=0x4000`, `SYS2CLK=0x8000`); FLL readback `0x1e0200/0x1e0600/0x136400/0x136e00` (`+0x58`) `[D]`, `[E]` | `BoardGroups::request_fll` -> `BoardGroups::verify_fll` (no MCLK domain 5, no PCIe, no fan/power writes) |
+| Thermal guard | `_nv059302rm` (`0x20460 + 4*provider`), `_nv016168rm`, VBIOS `P+0x50` `[2]` `[D]`, `[O]` | Sample `0x20460`, target `83 °C` (`0x0a60/32`), max `92 °C` (`0x0b80/32`) `[O]` | `gp106_therm::ThermalGuard` sampled on every `service_runtime_clock`; trips & restores boot clocks/voltage above `92 °C` or on any PMU/sensor error |
+
+---
+
+## 3. Bring-Up Notes (`0x4c47_01f0..01f5`)
+
+| Note | Meaning |
+|---|---|
+| `0x4c47_01f0` | `gp106_boost` admission: `1` = admitted; on refusal: `1` = missing `gp106_pmu`, `2` = missing `gp106_vbios_prom`, `3` = missing both |
+| `0x4c47_01f1` | Computed GP106 target `GPC2CLK` in kHz |
+| `0x4c47_01f2` | Verified target logic-rail voltage in mV |
+| `0x4c47_01f3` | Thermal guard state: `1` = armed (`max=92 °C`), `2` = tripped on overtemperature, `3` = tripped on PMU/sensor fault, `0` = disarmed & restored at teardown |
+| `0x4c47_01f4` | Thermal guard trip temperature (°C) or `NvStatus` on sensor read fault |
+| `0x4c47_01f5` | GP106 boost failure reason (`NvStatus` or negative errno) |
+
+---
+
+## 4. Proposed Hardware Run (VFIO Guest)
+
+Command parameters (disposable VFIO VM only):
+```text
+gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1
+```
+
+Expected values vs stock 580.178.04:
+- **Boot / idle:** core `139–600 MHz`, memory `405 MHz` (P8).
+- **Under CUDA workload (M6-core):**
+  - `clock_khz`: rises from boot to the VBIOS-bounded P0/VPState target (`>= 1,506,000 kHz` GPC/core, `<= P0.gpc.max_mhz`; stock Boost 3.0 peaks at `1,809,500 kHz` `[O]`).
+  - `mem_clock_khz`: stays at `405,000 kHz` (P8) until M7 GDDR5 MCLK.
+  - `0x20340`/`0x20344`: PWM_VID duty matches `target_uv` (within `300–1,300 mV`).
+  - Teardown/unbind: `0x4c47_01f3 = 0`, FLLs and PWM_VID restored to boot baseline.
+
+---
+
+## 5. Risks & Open Uncertainties
+
+1. **`P+0x50` binary parser not yet REA'd:** `m6a-clock-rea.md` §5 established the exact `P+0x50` policy `[2]` thresholds (`target=83 °C`, `min=60 °C`, `max=92 °C`) from `vbios-prom.rom`, but not the `P+0x50` table header/stride offsets. The guard uses those REA-verified constants directly rather than guessing unverified struct offsets.
+2. **VPState `boost_index` (`3012 MHz` = 1506 MHz) vs Boost 3.0 peak (`1809.5 MHz`):** `gp106_boost_operating_point` follows `gp107_clock_transition::boost_operating_point` using `_nv013055rm`'s `boost_index` (`0` -> 1506 MHz base/boost floor on this VBIOS) rather than pushing to `P0.gpc.max_mhz` without a power-limit controller (`PMGR` `0x18`).
+3. **Host validation pending:** Per task rules, `cargo`/`make`/`nix` were not executed in this worker session and must be run by the orchestrator (`NV_RS_GP106_VBIOS=<path>` for the board-image tests).

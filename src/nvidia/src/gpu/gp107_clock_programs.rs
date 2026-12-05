@@ -60,6 +60,15 @@ fn clock_source(flags: u8) -> u8 {
 impl<'a> ClockPrograms<'a> {
     /// Parse the GP107 single-rail clock programming table.
     pub fn from_rom(rom: &'a [u8]) -> Result<Self, NvStatus> {
+        Self::from_rom_translated(rom, (0, u32::MAX))
+    }
+
+    /// [`Self::from_rom`] with 580's OBJVBIOS expansion-image pointer
+    /// translation (`(OBJVBIOS+124c, OBJVBIOS+1250)`).
+    pub fn from_rom_translated(
+        rom: &'a [u8],
+        (expansion_124c, base_1250): (u32, u32),
+    ) -> Result<Self, NvStatus> {
         let bit = rom_bit::locate(rom, 0).map_err(|_| invalid())?;
         if bit.status != NvStatus::OK {
             return Err(bit.status);
@@ -67,7 +76,11 @@ impl<'a> ClockPrograms<'a> {
         let token = rom_bit::find_bit_token(rom, bit.offset, rom_bit::BitTokenId::Clock)?
             .filter(|token| token.data_version == 2)
             .ok_or(NvStatus::NOT_SUPPORTED)?;
-        let address = rom_bit::parse_bit_clock_ptrs(rom, &token)?.clock_programming_ptr as usize;
+        let mut raw_address = rom_bit::parse_bit_clock_ptrs(rom, &token)?.clock_programming_ptr;
+        if raw_address > base_1250 {
+            raw_address = raw_address.wrapping_add(expansion_124c);
+        }
+        let address = raw_address as usize;
         let table = rom
             .get(address..)
             .filter(|_| address != 0)

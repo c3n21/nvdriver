@@ -48,6 +48,30 @@ pub const fn pmu_mode(chip: ChipId, gp107_clock: bool, gp106_pmu: bool) -> PmuMo
     }
 }
 
+/// Refusal reasons emitted when `gp106_boost=1` without its prerequisites.
+pub const GP106_BOOST_ERR_NO_PMU: u32 = 1;
+pub const GP106_BOOST_ERR_NO_PROM: u32 = 2;
+pub const GP106_BOOST_ERR_NO_PMU_OR_PROM: u32 = 3;
+
+/// Whether the M6-core GP106 boost slice is admitted. Requires `gp106_boost=1`,
+/// `gp106_pmu=1`, and `gp106_vbios_prom=1` on `ChipId::Gp106`.
+pub const fn gp106_boost_admitted(
+    chip: ChipId,
+    gp106_pmu: bool,
+    gp106_vbios_prom: bool,
+    gp106_boost: bool,
+) -> Result<bool, u32> {
+    if !matches!(chip, ChipId::Gp106) || !gp106_boost {
+        return Ok(false);
+    }
+    match (gp106_pmu, gp106_vbios_prom) {
+        (true, true) => Ok(true),
+        (false, true) => Err(GP106_BOOST_ERR_NO_PMU),
+        (true, false) => Err(GP106_BOOST_ERR_NO_PROM),
+        (false, false) => Err(GP106_BOOST_ERR_NO_PMU_OR_PROM),
+    }
+}
+
 /// NVIDIA firmware packs and the chip-specific NVDEC LS records in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PmuFirmwareSet {
@@ -185,5 +209,34 @@ mod tests {
             ),
             (0x11471c0, 0x1147190, 0x11475f8)
         );
+    }
+
+    #[test]
+    fn gp106_boost_requires_pmu_and_prom() {
+        assert_eq!(
+            gp106_boost_admitted(ChipId::Gp106, true, true, false),
+            Ok(false)
+        );
+        assert_eq!(
+            gp106_boost_admitted(ChipId::Gp106, true, true, true),
+            Ok(true)
+        );
+        assert_eq!(
+            gp106_boost_admitted(ChipId::Gp106, false, true, true),
+            Err(GP106_BOOST_ERR_NO_PMU)
+        );
+        assert_eq!(
+            gp106_boost_admitted(ChipId::Gp106, true, false, true),
+            Err(GP106_BOOST_ERR_NO_PROM)
+        );
+        assert_eq!(
+            gp106_boost_admitted(ChipId::Gp106, false, false, true),
+            Err(GP106_BOOST_ERR_NO_PMU_OR_PROM)
+        );
+        for chip in ALL {
+            if !matches!(chip, ChipId::Gp106) {
+                assert_eq!(gp106_boost_admitted(chip, true, true, true), Ok(false));
+            }
+        }
     }
 }

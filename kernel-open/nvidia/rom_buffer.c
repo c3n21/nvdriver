@@ -70,6 +70,30 @@ int nv_rs_rom_lab_publish(u32 gpu_id, const void *bytes, size_t len)
     return 0;
 }
 
+int nv_rs_rom_lab_copy(u32 gpu_id, void *dst, size_t max_len, size_t *out_len)
+{
+    int result = -ENOENT;
+    int i;
+
+    if (!dst || !out_len)
+        return -EINVAL;
+    mutex_lock(&nv_rs_rom_lab_lock);
+    for (i = 0; i < NV_RS_ROM_LAB_SLOTS; i++) {
+        if (nv_rs_rom_lab[i].bytes && nv_rs_rom_lab[i].gpu_id == gpu_id) {
+            if (nv_rs_rom_lab[i].len > max_len) {
+                result = -EFBIG;
+            } else {
+                memcpy(dst, nv_rs_rom_lab[i].bytes, nv_rs_rom_lab[i].len);
+                *out_len = nv_rs_rom_lab[i].len;
+                result = 0;
+            }
+            break;
+        }
+    }
+    mutex_unlock(&nv_rs_rom_lab_lock);
+    return result;
+}
+
 ssize_t nv_rs_rom_lab_read(u32 gpu_id, char __user *dst, size_t len, loff_t *pos)
 {
     ssize_t result = 0;

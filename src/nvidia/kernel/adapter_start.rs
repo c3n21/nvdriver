@@ -2617,17 +2617,58 @@ fn try_gp106_pmu_session(
     fb_bytes: u64,
 ) -> Result<bool, i32> {
     use crate::gp107_firmware::{self, Gp107ClockRunError};
-    use nv_rs_core::gpu::gp10x_pmu_admission::{pmu_mode, PmuMode};
+    use nv_rs_core::gpu::gp10x_pmu_admission::{gp106_boost_admitted, pmu_mode, PmuMode};
     const NOTE_GP106_PMU_FALLBACK: u32 = 0x4c47_01d0;
     const NOTE_GP106_PMU_SESSION: u32 = 0x4c47_01d1;
+    const NOTE_GP106_BOOST_ADMIT: u32 = 0x4c47_01f0;
+    const NOTE_GP106_BOOST_FAIL: u32 = 0x4c47_01f5;
     unsafe extern "C" {
         fn nv_rs_gp106_pmu() -> bool;
-    }
-    // GP107's clock parameter has no effect on GP106; pass it as off.
-    if pmu_mode(profile.id, false, unsafe { nv_rs_gp106_pmu() }) != PmuMode::SessionOnly {
-        return Ok(false);
+        fn nv_rs_gp106_vbios_prom() -> bool;
+        fn nv_rs_gp106_boost() -> bool;
     }
     let pci = lease.pci_token();
+    let use_pmu = unsafe { nv_rs_gp106_pmu() };
+    let use_prom = unsafe { nv_rs_gp106_vbios_prom() };
+    let use_boost = unsafe { nv_rs_gp106_boost() };
+    match gp106_boost_admitted(profile.id, use_pmu, use_prom, use_boost) {
+        Ok(true) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_ADMIT, 1) };
+            let (firmware, board) = match gp107_firmware::prepare_gp106_boost(lease, shadow) {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
+                    return Ok(false);
+                }
+            };
+            note_gp107_firmware(pci, &firmware)?;
+            let result = firmware.run_runtime_with_clock(
+                lease,
+                shadow,
+                fb_bytes,
+                graphics,
+                &board,
+                |resources, clock| serve_gp107_runtime(pci, profile, fb_bytes, resources, Some(clock)),
+            );
+            note_gp107_retirement(pci);
+            return match result {
+                Ok(()) => Ok(true),
+                Err(Gp107ClockRunError::Fallback(error)) => {
+                    unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
+                    Ok(false)
+                }
+                Err(Gp107ClockRunError::Fatal(error)) => Err(error),
+            };
+        }
+        Ok(false) => {}
+        Err(reason) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_ADMIT, reason) };
+        }
+    }
+    // GP107's clock parameter has no effect on GP106; pass it as off.
+    if pmu_mode(profile.id, false, use_pmu) != PmuMode::SessionOnly {
+        return Ok(false);
+    }
     let firmware = match gp107_firmware::prepare_pmu_session(lease, profile.id, shadow) {
         Ok(firmware) => firmware,
         Err(error) => {

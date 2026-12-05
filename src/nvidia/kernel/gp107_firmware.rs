@@ -2085,6 +2085,32 @@ pub(crate) fn prepare_runtime_clock(
     Ok((firmware, RuntimeClockBoard(board)))
 }
 
+/// Load GP106 clock inputs from the validated PROM image (`gp106_vbios_prom=1`).
+#[inline(never)]
+pub(crate) fn prepare_gp106_boost(
+    lease: &GpuLease,
+    shadow: u64,
+) -> Result<(PreparedFirmware, RuntimeClockBoard), i32> {
+    unsafe extern "C" {
+        fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+    }
+    let mut guard = unsafe { lease.lock_register_io()? };
+    let pci = guard.pci_token();
+    let fuses = pmu::read_vin_fuses(&mut guard)?;
+    let debug = guard.read(PMU + 0xc08)? & (1 << 20) != 0;
+    let registers = PmuFirmwareRegisters {
+        pmu_hwcfg: guard.read(PMU + 0x108)?,
+        sec2_hwcfg: guard.read(SEC2 + 0x108)?,
+        dpu_hwcfg: guard.read(0x62_7108)?,
+    };
+    drop(guard);
+    let protected = shadow.checked_add(u64::from(PMU_REGION_BYTES)).ok_or(-22)?;
+    let gpu_id = unsafe { nv_rs_pci_gpu_id(pci) };
+    let board = pmu::BoardGroups::from_gp106_prom(gpu_id, &fuses)?;
+    let firmware = unsafe { prepare_image(ChipId::Gp106, pci, shadow, protected, debug, Some(registers))? };
+    Ok((firmware, RuntimeClockBoard(board)))
+}
+
 pub(crate) struct RuntimeClockControl<'lease, 'runtime> {
     lease: &'lease GpuLease,
     session: &'runtime mut pmu::Session,

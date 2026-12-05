@@ -112,3 +112,108 @@ fn gp106_prom_image_tables() {
     );
     assert!(provider < gp106_therm::PROVIDERS);
 }
+
+#[test]
+fn gp106_prom_boost_payloads_and_operating_point() {
+    use nv_rs_core::gpu::{
+        gp107_clock_control::{self, ControllerTableFormat},
+        gp107_clock_domains::ClockDomains,
+        gp107_clock_fll::{self, FllTableFormat, LUT_POINTS},
+        gp107_clock_points,
+        gp107_clock_programs::ClockPrograms,
+        gp107_clock_pstate::{ClockPstates, VpstateHeaderVersion},
+        gp107_clock_transition,
+        gp107_clock_vfe::ClockVfe,
+        gp107_voltage,
+    };
+
+    let Some(path) = std::env::var_os("NV_RS_GP106_VBIOS") else {
+        eprintln!("NV_RS_GP106_VBIOS not set; skipping");
+        return;
+    };
+    let flash = std::fs::read(path).unwrap();
+    let selection = PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic).unwrap();
+    let mut buffer = vec![0u8; selection.max_bytes()];
+    let got = gp106_vbios::acquire(selection, &mut Prom(&flash), &mut buffer, 0x1c03_10de)
+        .expect("580 PROM sequence over the published image");
+    let image = &buffer[..got.bytes];
+    assert_eq!(gp106_vbios::validate(image, 0x1c03_10de).unwrap(), NvStatus::OK);
+
+    // 1. VOLT groups (0x13, 0x12, 0x14).
+    let mut volt = vec![0u8; gp107_voltage::GROUP_BYTES];
+    gp107_voltage::serialize_groups(image, &mut volt).expect("GP106 VOLT groups");
+
+    // 2. CLK groups (domains, programs, FLL, VF points, empty controllers).
+    let domains = ClockDomains::from_rom_translated(image, got.pointers).unwrap();
+    let mut dom_buf = vec![0u8; nv_rs_core::gpu::gp107_clock_domains::GROUP_BYTES];
+    domains.serialize_group(&mut dom_buf).unwrap();
+
+    let programs = ClockPrograms::from_rom_translated(image, got.pointers).unwrap();
+    let mut prog_buf = vec![0u8; nv_rs_core::gpu::gp107_clock_programs::GROUP_BYTES];
+    programs.serialize_group(&domains, LUT_POINTS, &mut prog_buf).unwrap();
+
+    let vfe = ClockVfe::from_rom_translated(image, got.pointers).unwrap();
+    programs.validate_vfe(&vfe).unwrap();
+    let mut vfe_vars = vec![0u8; nv_rs_core::gpu::gp107_clock_vfe::VARIABLE_GROUP_BYTES];
+    let mut vfe_eqs = vec![0u8; nv_rs_core::gpu::gp107_clock_vfe::EQUATION_GROUP_BYTES];
+    vfe.serialize_variables(&mut vfe_vars).unwrap();
+    vfe.serialize_equations(&mut vfe_eqs).unwrap();
+
+    let mut fll_buf = vec![0u8; gp107_clock_fll::GROUP_BYTES];
+    gp107_clock_fll::serialize_group_translated(
+        image,
+        &domains,
+        FllTableFormat::GP106,
+        got.pointers,
+        &mut fll_buf,
+    )
+    .unwrap();
+
+    let mut pts_buf = vec![0u8; gp107_clock_points::GROUP_BYTES];
+    gp107_clock_points::serialize_group(&programs, &domains, &mut pts_buf).unwrap();
+
+    let mut ctrl_buf = vec![0u8; gp107_clock_control::GROUP_BYTES];
+    gp107_clock_control::serialize_group_translated(
+        image,
+        &domains,
+        ControllerTableFormat::GP106,
+        got.pointers,
+        &mut ctrl_buf,
+    )
+    .unwrap();
+    // GP106 C+0x18 has 0 active controllers -> empty BOARDOBJGRP_E32 (class 6, slots 0, mask 0).
+    assert_eq!(ctrl_buf[2], 6);
+    assert_eq!(ctrl_buf[4], 0);
+    assert_eq!(&ctrl_buf[8..12], &[0, 0, 0, 0]);
+
+    // 3. Thermal guard from VBIOS provider + policy thresholds (83/92 C).
+    let thermal = ClockThermal::from_rom_translated(image, got.pointers).unwrap();
+    let provider = thermal.priority_provider(gp106_therm::GPU_CHANNEL_TYPE).unwrap();
+    let guard = gp106_therm::ThermalGuard::arm(provider).unwrap();
+    assert_eq!(guard.target_c(), 83);
+    assert_eq!(guard.max_c(), 92);
+
+    // 4. P0/boost bounds check with synthetic evaluated VF status.
+    let pstates =
+        ClockPstates::from_rom_translated(image, got.pointers, VpstateHeaderVersion::Len0x10)
+            .unwrap();
+    let boost = pstates.boost_vpstate_clock(0).unwrap();
+    let p0 = pstates.state_by_id(boost.pstate_id).unwrap();
+    let mut status = vec![0u8; gp107_clock_points::STATUS_BYTES];
+    gp107_clock_points::serialize_status(&pts_buf, &mut status).unwrap();
+    // Populate all 255 possible status slots with a valid frequency/voltage pair
+    // at the requested boost target so gp106_boost_operating_point can resolve.
+    for idx in 0..255usize {
+        let off = 0x20 + idx * 0x1c;
+        if off + 0x1c <= status.len() {
+            status[off + 4..off + 8].copy_from_slice(&900_000u32.to_le_bytes());
+            status[off + 8..off + 10]
+                .copy_from_slice(&(boost.frequency_mhz as u16).to_le_bytes());
+        }
+    }
+    let point =
+        gp107_clock_transition::gp106_boost_operating_point(image, got.pointers, &fll_buf, &status)
+            .unwrap();
+    assert!(point.clocks.gpc_khz <= u32::from(p0.clocks[0].max_mhz) * 1000);
+    assert!((300_000..=1_300_000).contains(&point.rail.target_uv));
+}

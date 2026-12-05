@@ -7,7 +7,7 @@
 //! `/proc/driver/nvidia/gpus/<bdf>/vbios` (mode 0400), and parsed for the
 //! thermal channel provider 580 uses for the GPU temperature. The image is
 //! never used as the driver's VBIOS source and no register is written.
-use crate::gpu::GpuLease;
+use crate::{gp107_firmware::ImageBuffer, gpu::GpuLease};
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 use nv_rs_core::gpu::{gp106_therm, gp106_vbios, gp107_clock_thermal::ClockThermal, rom::PromSelection};
@@ -18,6 +18,12 @@ unsafe extern "C" {
     fn nv_rs_rom_buffer_alloc(bytes: usize) -> *mut c_void;
     fn nv_rs_rom_buffer_free(buffer: *mut c_void);
     fn nv_rs_rom_lab_publish(gpu_id: u32, bytes: *const c_void, len: usize) -> i32;
+    fn nv_rs_rom_lab_copy(
+        gpu_id: u32,
+        dst: *mut c_void,
+        max_len: usize,
+        out_len: *mut usize,
+    ) -> i32;
     fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
     fn nv_rs_bringup_note(pci: *mut c_void, code: u32, value: u32);
 }
@@ -36,29 +42,73 @@ const NOTE_TSENSE: u32 = 0x4c47_01e8; // +i: raw 0x20460 + 4i, i = 0..3
 // 4 NonProgressing, 5 Capacity, 6 InvalidData byte).
 const NOTE_PROM_DETAIL: u32 = 0x4c47_01ec;
 
-/// (gpu_id, provider + 1) pairs; 0 = free slot. Written once per GPU at first
-/// open, read by the telemetry tick.
-static PROVIDERS: [(AtomicU32, AtomicU32); 8] = [const { (AtomicU32::new(0), AtomicU32::new(0)) }; 8];
+/// (gpu_id, provider + 1, expansion_124c, base_1250) tuples; 0 = free slot.
+/// Written once per GPU at first open, read by telemetry and GP106 boost.
+static PROVIDERS: [(AtomicU32, AtomicU32, AtomicU32, AtomicU32); 8] = [const {
+    (
+        AtomicU32::new(0),
+        AtomicU32::new(0),
+        AtomicU32::new(0),
+        AtomicU32::new(0),
+    )
+}; 8];
 
 /// The GPU-channel provider recorded for `gpu_id` from its PROM image.
 pub(crate) fn therm_provider(gpu_id: u32) -> Option<u8> {
-    PROVIDERS.iter().find_map(|(id, value)| {
+    PROVIDERS.iter().find_map(|(id, value, _, _)| {
         let value = value.load(Ordering::Acquire);
         (value != 0 && id.load(Ordering::Acquire) == gpu_id).then(|| (value - 1) as u8)
     })
 }
 
-fn record_provider(gpu_id: u32, provider: u8) {
-    for (id, value) in PROVIDERS.iter() {
+/// The `(OBJVBIOS+124c, OBJVBIOS+1250)` translation pair recorded for `gpu_id`.
+pub(crate) fn prom_pointers(gpu_id: u32) -> Option<(u32, u32)> {
+    PROVIDERS.iter().find_map(|(id, value, exp, base)| {
+        let value = value.load(Ordering::Acquire);
+        (value != 0 && id.load(Ordering::Acquire) == gpu_id)
+            .then(|| (exp.load(Ordering::Acquire), base.load(Ordering::Acquire)))
+    })
+}
+
+fn record_provider(gpu_id: u32, provider: u8, pointers: (u32, u32)) {
+    for (id, value, exp, base) in PROVIDERS.iter() {
         let current = id.load(Ordering::Acquire);
         if current == gpu_id
             || (value.load(Ordering::Acquire) == 0
                 && id.compare_exchange(0, gpu_id, Ordering::AcqRel, Ordering::Acquire).is_ok())
         {
+            exp.store(pointers.0, Ordering::Release);
+            base.store(pointers.1, Ordering::Release);
             value.store(u32::from(provider) + 1, Ordering::Release);
             return;
         }
     }
+}
+
+/// Copy the validated PROM image for `gpu_id` into a newly allocated
+/// [`ImageBuffer`] along with its `(OBJVBIOS+124c, OBJVBIOS+1250)` pointers.
+pub(crate) fn copy_prom_image(gpu_id: u32) -> Result<(ImageBuffer, usize, (u32, u32)), i32> {
+    let pointers = prom_pointers(gpu_id).ok_or(-2)?;
+    let capacity = PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic)
+        .map_err(|_| -95)?
+        .max_bytes();
+    let mut buffer = ImageBuffer::allocate(capacity)?;
+    let mut len = 0usize;
+    let rc = unsafe {
+        nv_rs_rom_lab_copy(
+            gpu_id,
+            buffer.bytes_mut().as_mut_ptr().cast(),
+            capacity,
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return Err(rc);
+    }
+    if len == 0 || len > capacity {
+        return Err(-22);
+    }
+    Ok((buffer, len, pointers))
 }
 
 struct Buffer(*mut u8, usize);
@@ -146,7 +196,7 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
         .filter(|&p| p < gp106_therm::PROVIDERS);
     unsafe { nv_rs_bringup_note(pci, NOTE_PROVIDER, provider.map_or(u32::MAX, u32::from)) };
     if let Some(provider) = provider {
-        record_provider(gpu_id, provider);
+        record_provider(gpu_id, provider, acquired.pointers);
     }
     // The lab copy is published whatever the validation said: it is data for
     // analysis, not a VBIOS source.

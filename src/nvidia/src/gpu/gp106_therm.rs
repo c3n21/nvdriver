@@ -121,6 +121,81 @@ pub const fn gpu_channel_celsius(provider: u8, raw: u32) -> Result<i32, NvStatus
     }
 }
 
+/// GP106 VBIOS `P+0x50` thermal policy `[2]` thresholds (`m6a-clock-rea.md` §5):
+/// target/rated 83 °C (`0x0a60 / 32`), min 60 °C (`0x0780 / 32`), max 92 °C (`0x0b80 / 32`).
+pub const VBIOS_TARGET_C: i32 = 83;
+pub const VBIOS_MIN_C: i32 = 60;
+pub const VBIOS_MAX_C: i32 = 92;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThermalSample {
+    Ok(i32),
+    NotReady,
+    Trip(i32),
+    Fault(NvStatus),
+}
+
+/// Fail-closed thermal guard for the GP106 M6-core boost slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThermalGuard {
+    provider: u8,
+    register: u32,
+    target_c: i32,
+    max_c: i32,
+    tripped: bool,
+}
+
+impl ThermalGuard {
+    pub const fn arm(provider: u8) -> Result<Self, NvStatus> {
+        let register = match sensor_register(provider) {
+            Ok(reg) => reg,
+            Err(status) => return Err(status),
+        };
+        Ok(Self {
+            provider,
+            register,
+            target_c: VBIOS_TARGET_C,
+            max_c: VBIOS_MAX_C,
+            tripped: false,
+        })
+    }
+
+    pub const fn register(&self) -> u32 {
+        self.register
+    }
+
+    pub const fn target_c(&self) -> i32 {
+        self.target_c
+    }
+
+    pub const fn max_c(&self) -> i32 {
+        self.max_c
+    }
+
+    pub const fn is_tripped(&self) -> bool {
+        self.tripped
+    }
+
+    pub fn trip(&mut self) {
+        self.tripped = true;
+    }
+
+    pub fn sample(&mut self, raw: u32) -> ThermalSample {
+        match gpu_channel_celsius(self.provider, raw) {
+            Ok(temp_c) if temp_c > self.max_c => {
+                self.tripped = true;
+                ThermalSample::Trip(temp_c)
+            }
+            Ok(temp_c) => ThermalSample::Ok(temp_c),
+            Err(INVALID_STATE) => ThermalSample::NotReady,
+            Err(status) => {
+                self.tripped = true;
+                ThermalSample::Fault(status)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +252,25 @@ mod tests {
         // Provider 0 clamps at 135 C, the others at 255.97 C.
         assert_eq!(gpu_channel_celsius(0, raw(1, 0x1fff)), Ok(135));
         assert_eq!(gpu_channel_celsius(1, raw(1, 0x1fff)), Ok(255));
+    }
+
+    #[test]
+    fn thermal_guard_trips_above_vbios_max() {
+        assert_eq!(ThermalGuard::arm(4), Err(NvStatus(0x1f)));
+        let mut guard = ThermalGuard::arm(0).unwrap();
+        assert_eq!(guard.register(), 0x20460);
+        assert_eq!(guard.target_c(), 83);
+        assert_eq!(guard.max_c(), 92);
+        assert!(!guard.is_tripped());
+
+        // Not-ready does not trip.
+        assert_eq!(guard.sample(raw(0, 43 << 5)), ThermalSample::NotReady);
+        assert!(!guard.is_tripped());
+
+        // At VBIOS max (92 C) is still Ok; above (93 C) trips.
+        assert_eq!(guard.sample(raw(1, 92 << 5)), ThermalSample::Ok(92));
+        assert!(!guard.is_tripped());
+        assert_eq!(guard.sample(raw(1, 93 << 5)), ThermalSample::Trip(93));
+        assert!(guard.is_tripped());
     }
 }
