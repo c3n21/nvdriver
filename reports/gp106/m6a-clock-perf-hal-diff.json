@@ -1,0 +1,91 @@
+{
+ "original_sha256": "5269a23ffba19a17fe16f076463e7ad4151254659441d1711bee6c6221ff6f4b",
+ "evidence": "[E] original 580.178.04 binders and property initialisers under Unicorn",
+ "chips": {
+  "0x1e": "GP102",
+  "0x20": "GP106",
+  "0x21": "GP107"
+ },
+ "slot_counts": {
+  "ClockManager": 214,
+  "Perf": 63,
+  "Pmgr": 38,
+  "Therm": 69,
+  "OBJVOLT": 5,
+  "Fan": 3,
+  "Lpwr": 33
+ },
+ "perf_change_seq_flags_358_35c": {
+  "0x1e": "01000000",
+  "0x20": "01000000",
+  "0x21": "01000000"
+ },
+ "slot_differences_across_gp102_gp106_gp107": {
+  "ClockManager": {
+   "0x378": {
+    "gp102": "_nv020721rm",
+    "gp106": "_nv020721rm",
+    "gp107": "_nv020722rm"
+   },
+   "0x4b8": {
+    "gp102": "_nv019853rm",
+    "gp106": "_nv019853rm",
+    "gp107": "_nv019854rm"
+   },
+   "0x590": {
+    "gp102": "_nv021117rm",
+    "gp106": "_nv021117rm",
+    "gp107": "_nv021119rm"
+   },
+   "0x668": {
+    "gp102": "_nv019804rm",
+    "gp106": "_nv019804rm",
+    "gp107": "_nv019808rm"
+   },
+   "0x6f0": {
+    "gp102": "_nv019999rm",
+    "gp106": "_nv020001rm",
+    "gp107": "_nv020001rm"
+   }
+  },
+  "Perf": {
+   "0x1f0": {
+    "gp102": "_nv050682rm",
+    "gp106": "_nv050677rm",
+    "gp107": "_nv050677rm"
+   },
+   "0x208": {
+    "gp102": "_nv050694rm",
+    "gp106": "_nv050694rm",
+    "gp107": "_nv050703rm"
+   },
+   "0x220": {
+    "gp102": "_nv050635rm",
+    "gp106": "_nv050633rm",
+    "gp107": "_nv050633rm"
+   },
+   "0x250": {
+    "gp102": "_nv050453rm",
+    "gp106": "_nv050453rm",
+    "gp107": "_nv050455rm"
+   },
+   "0x260": {
+    "gp102": "_nv051023rm",
+    "gp106": "_nv051029rm",
+    "gp107": "_nv051030rm"
+   }
+  },
+  "Pmgr": {
+   "0x248": {
+    "gp102": "_nv051684rm",
+    "gp106": "_nv051690rm",
+    "gp107": "_nv051691rm"
+   },
+   "0x258": {
+    "gp102": "_nv051712rm",
+    "gp106": "_nv051721rm",
+    "gp107": "_nv051722rm"
+   }
+  }
+ }
+}
