@@ -59,3 +59,15 @@ Each entry is written before the run and completed after it.
     (0x5ec740 vs 0x580000 KiB), short name ("GP106-A"), GET_ENGINES_V2, 0x2080012f/014b statuses, perf/clock tables
     (0x2080a612/a618/a61f), 0x20803002, 0x2080852e, 0x20809064.
   - PCIe [M3]: LnkSta after the CUDA run is 2.5 GT/s (downgraded) x16 — nvdriver leaves the link at Gen1.
+
+## 2026-12-05T08:02:33+01:00 — engine list + PCIe link training (gp106/dev 50b4bd73)
+- Run A (defaults): regression check of the merged M2b/M3 build; engine list vs stock.
+- Run B (LAB_MODPARAMS="pascal_link_train=3"): first use of the 580 XP speed-change sequence on this card.
+  Expect notes 0x584c0003 = 0x03000000 and 0x584c0004 speed 3, LnkSta 8 GT/s, H2D/D2H near stock 6.1/8.0 GB/s.
+  Risk: failed retrain drops the link inside the guest (VM restart); up to 4 s busy-wait per poll phase.
+- **Outcome [HW-own]:** both runs clean (taint 14336 unchanged, host_after=ok, no AER), CUDA verified in both.
+  - Run A (20261205-080247): GET_ENGINES_V2 now equals stock; content diffs 26 -> 25 of 88.
+  - Run B (20261205-080359): pascal_link_train=3 refused before touching the link — note 584c0000=1 (GPU-object
+    inputs unavailable: the GV100 device-software object is not constructed on the Pascal runtime path).
+    LnkSta stayed 2.5 GT/s; H2D/D2H 3.11/3.13 GB/s. Follow-up: derive the Pascal inputs (GPU+0x4de4/5, default
+    timeout, access validation) by REA instead of borrowing the GV100 object.
