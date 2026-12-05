@@ -2552,6 +2552,10 @@ pub struct GpuFacts {
     pub live_ecc_baseline_set: bool,
     pub live_ecc_base_sbe: [u16; 16],
     pub live_ecc_base_dbe: [u16; 16],
+    /// GPU PCIe Link Capabilities (`PCI_EXP_LNKCAP`), read at probe.
+    pub pcie_lnkcap: Option<u32>,
+    /// Upstream bridge PCIe Link Capabilities (`PCI_EXP_LNKCAP`), read at probe.
+    pub upstream_pcie_lnkcap: Option<u32>,
     pub props: GpuProps,
 }
 
@@ -2910,6 +2914,8 @@ impl GpuFacts {
             live_ecc_baseline_set: false,
             live_ecc_base_sbe: [core::hint::black_box(0); 16],
             live_ecc_base_dbe: [core::hint::black_box(0); 16],
+            pcie_lnkcap: None,
+            upstream_pcie_lnkcap: None,
             props: GpuProps::new(),
         }
     }
@@ -3130,6 +3136,51 @@ fn copy_block(target: &mut [u8], source: &[u8]) {
 fn clear(params: &mut [u8]) {
     for byte in params.iter_mut() {
         *byte = core::hint::black_box(0);
+    }
+}
+
+/// 580.178.04 `OBJHYPERVISOR` table (`.bss+0x727c..`, populated by `_nv036613rm` `0xc70e0`):
+/// 4 hypervisor signatures scanned across CPUID `0x40000000..0x40000f00` (step `0x100`) in
+/// `_nv036615rm` (`0xc7300`), keeping the highest matching leaf, then checking `_nv031028rm`
+/// (`0x5da89e..0x5db3eb`) conditions before setting `GPU+0x4de6` (`passthru`).
+#[inline(never)]
+pub fn detect_passthru_from_cpuid(
+    sigs: &[[u8; 12]; 16],
+    hv_leaf3_ebx: u32,
+    hv_leaf4_eax: u32,
+    is_vgx_hyper: bool,
+    is_virtual: bool,
+) -> bool {
+    const TABLE: [&[u8; 12]; 4] = [
+        b"XenVMMXenVMM",   // _nv061396rm (.rodata+0x4c421c4) -> _nv013227rm (0xc74f0)
+        b"VMwareVMware",   // _nv060648rm (.rodata+0x4c421f0) -> _nv013224rm (0xc7630)
+        b"Microsoft Hv",   // _nv036611rm (.rodata+0x4c421dc) -> _nv012298rm (0xc7530)
+        b"KVMKVMKVM\0\0\0", // _nv042391rm (.rodata+0xeff)       -> 0xc7510
+    ];
+    if is_vgx_hyper || is_virtual {
+        return false;
+    }
+    let mut matched: Option<usize> = None;
+    let mut leaf_idx = 0usize;
+    while leaf_idx < sigs.len() {
+        let sig = &sigs[leaf_idx];
+        let mut entry = 0usize;
+        while entry < TABLE.len() {
+            if sig == TABLE[entry] {
+                matched = Some(entry);
+            }
+            entry += 1;
+        }
+        leaf_idx += 1;
+    }
+    match matched {
+        Some(0 | 1 | 3) => true,
+        Some(2) => {
+            (hv_leaf3_ebx & 0x1001) == 1
+                || (hv_leaf3_ebx & 0x1000) == 0
+                || (hv_leaf4_eax & 0x1000) != 0
+        }
+        _ => false,
     }
 }
 
@@ -3478,21 +3529,26 @@ fn perf_get_virtual_pstate_info_body(gpu: &GpuFacts, params: &mut [u8]) -> NvSta
     status::OK
 }
 
-fn bus_info_lookup(gpu_id: u32, idx: u32) -> Option<u32> {
+fn bus_info_lookup_with_caps(
+    gpu_id: u32,
+    pcie_lnkcap: Option<u32>,
+    upstream_pcie_lnkcap: Option<u32>,
+    idx: u32,
+) -> Option<u32> {
     let domain = gpu_id >> 16;
     let bus = (gpu_id >> 8) & 0xff;
     let slot = gpu_id & 0xff;
     Some(match idx {
-        0x0 => 3,            // PCIe
-        0x2 => 0,            // CAPS
-        0x3 => 0x0445_4103,  // PCIE_GEN_INFO (Gen3 x16)
-        0x6 => 0x057a_3903,  // PCIE_GPU_LINK_CAPS
-        0x7 => 0x1103_0100,  // PCIE_GEN2_INFO
-        0xb => 5,            // PCIE_GPU_LINK_AER
-        0xf => bus,          // BUS_NUMBER
-        0x10 => slot,        // DEVICE_NUMBER
-        0x2c => domain,      // DOMAIN_NUMBER
-        0x2d => 0x0022_2000, // PCIE_LINK_WIDTH / SPEED
+        0x0 => 3,                                           // PCIe
+        0x2 => 0,                                           // CAPS
+        0x3 => pcie_lnkcap.unwrap_or(0x0445_4103),          // PCIE_GEN_INFO (`_nv039144rm`)
+        0x6 => upstream_pcie_lnkcap.unwrap_or(0x057a_3903), // PCIE_GPU_LINK_CAPS (`_nv019472rm`)
+        0x7 => 0x1103_0100,                                 // PCIE_GEN2_INFO
+        0xb => 5,                                           // PCIE_GPU_LINK_AER
+        0xf => bus,                                         // BUS_NUMBER
+        0x10 => slot,                                       // DEVICE_NUMBER
+        0x2c => domain,                                     // DOMAIN_NUMBER
+        0x2d => 0x0022_2000,                                // PCIE_LINK_WIDTH / SPEED
         _ => return None,
     })
 }
@@ -3511,13 +3567,25 @@ fn diag_1105_pascal(params: &mut [u8]) -> NvStatus {
 
 /// 0x20801823 `NV2080_CTRL_CMD_BUS_GET_INFO_V2` (`_nv057427rm` -> `_nv029319rm` [D], 420 bytes).
 pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
+    bus_info_v2_with_caps(gpu_id, None, None, params)
+}
+
+/// 0x20801823 with live GPU and upstream-bridge `PCI_EXP_LNKCAP` overrides.
+#[inline(never)]
+pub fn bus_info_v2_with_caps(
+    gpu_id: u32,
+    pcie_lnkcap: Option<u32>,
+    upstream_pcie_lnkcap: Option<u32>,
+    params: &mut [u8],
+) -> NvStatus {
     let count = get(params, 0) as usize;
     if count == 0 || count > 0x33 {
         return status::INVALID_ARGUMENT;
     }
     for i in 0..count {
         let idx = get(params, 4 + 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup_with_caps(gpu_id, pcie_lnkcap, upstream_pcie_lnkcap, idx)
+        else {
             return status::INVALID_ARGUMENT;
         };
         put(params, 8 + 8 * i, val);
@@ -3529,6 +3597,18 @@ pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
 /// `count * 8` nested list of `(index, data)` pairs).
 #[inline(never)]
 pub fn bus_info_v1(gpu_id: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
+    bus_info_v1_with_caps(gpu_id, None, None, params, nested)
+}
+
+/// 0x20801802 with live GPU and upstream-bridge `PCI_EXP_LNKCAP` overrides.
+#[inline(never)]
+pub fn bus_info_v1_with_caps(
+    gpu_id: u32,
+    pcie_lnkcap: Option<u32>,
+    upstream_pcie_lnkcap: Option<u32>,
+    params: &[u8],
+    nested: &mut [u8],
+) -> NvStatus {
     if params.len() < 16 {
         return status::INVALID_PARAM_STRUCT;
     }
@@ -3539,12 +3619,76 @@ pub fn bus_info_v1(gpu_id: u32, params: &[u8], nested: &mut [u8]) -> NvStatus {
     }
     for i in 0..count {
         let idx = get(nested, 8 * i);
-        let Some(val) = bus_info_lookup(gpu_id, idx) else {
+        let Some(val) = bus_info_lookup_with_caps(gpu_id, pcie_lnkcap, upstream_pcie_lnkcap, idx)
+        else {
             return status::NOT_SUPPORTED;
         };
         put(nested, 8 * i + 4, val);
     }
     status::OK
+}
+
+fn put64(params: &mut [u8], offset: usize, value: u64) {
+    put(params, offset, value as u32);
+    put(params, offset + 4, (value >> 32) as u32);
+}
+
+/// 0x20800406 `NV2080_CTRL_CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO` (`_nv058659rm` [D],
+/// 264 bytes). Samples `(cpu, gpu)` timestamp pairs without floating point:
+/// - `source == 1` (`OSTIME`): `cpu` is OS wall-clock microseconds (`sec * 1_000_000 + usec`),
+///   `gpu` is PTIMER nanoseconds (`0x9410`/`0x9400`/`0x9410`), repeated `count` times.
+/// - `source == 2` (`TSC`): `cpu` is TSC, `gpu` is PTIMER ns, repeated `count` times.
+/// - `source == 3` (`PLATFORM_API`): 4 CPU monotonic-raw samples, midpoint of the shortest gap
+///   paired with PTIMER ns at `+0x8`/`+0x10`.
+#[inline(never)]
+pub fn timer_correlation(engine: &mut dyn Engine, gpu_id: u32, params: &mut [u8]) -> NvStatus {
+    if params.len() < 264 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    let source = params[0];
+    let count = params[1];
+    if count > 16 {
+        return status::INVALID_ARGUMENT;
+    }
+    if (source >> 4) == 1 {
+        return status::NOT_SUPPORTED;
+    }
+    if (source >> 4) != 0 {
+        return status::INVALID_ARGUMENT;
+    }
+    match source {
+        1 | 2 => {
+            for i in 0..usize::from(count) {
+                let cpu = engine.cpu_clock(source);
+                let gpu = engine.ptimer_ns(gpu_id);
+                let base = 8 + 16 * i;
+                put64(params, base, cpu);
+                put64(params, base + 8, gpu);
+            }
+            status::OK
+        }
+        3 => {
+            let mut samples = [0u64; 4];
+            for s in &mut samples {
+                *s = engine.cpu_clock(3);
+            }
+            let gpu = engine.ptimer_ns(gpu_id);
+            let mut best_idx = 0usize;
+            let mut best_gap = u64::MAX;
+            for k in 0..3 {
+                let gap = samples[k + 1].saturating_sub(samples[k]);
+                if gap < best_gap {
+                    best_gap = gap;
+                    best_idx = k;
+                }
+            }
+            let cpu_mid = samples[best_idx].saturating_add(best_gap / 2);
+            put64(params, 8, cpu_mid);
+            put64(params, 16, gpu);
+            status::OK
+        }
+        _ => status::NOT_SUPPORTED,
+    }
 }
 
 /// 0x20801303 `NV2080_CTRL_CMD_FB_GET_INFO_V2` (`_nv057667rm`, 1028 bytes).
@@ -7840,8 +7984,19 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 };
                 gpu_info_v2_with_pdi_and_arch(pdi, gpu.is_pascal_non_gp100(), params)
             }
-            CMD_BUS_INFO => bus_info_v1(entry.gpu_id, params, self.nested),
-            CMD_BUS_INFO_V2 => bus_info_v2(entry.gpu_id, params),
+            CMD_BUS_INFO => bus_info_v1_with_caps(
+                entry.gpu_id,
+                gpu.pcie_lnkcap,
+                gpu.upstream_pcie_lnkcap,
+                params,
+                self.nested,
+            ),
+            CMD_BUS_INFO_V2 => bus_info_v2_with_caps(
+                entry.gpu_id,
+                gpu.pcie_lnkcap,
+                gpu.upstream_pcie_lnkcap,
+                params,
+            ),
             CMD_BIOS_INFO => crate::rmapi::nvml_ctrl::bios_info_v1_with_version(
                 gpu.bios_version,
                 gpu.bios_oem_version,
@@ -8443,35 +8598,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 },
                 CeState::NotLoaded => status::NOT_SUPPORTED,
             },
-            // 0x20800406 `_nv058659rm` [A]: NV2080_CTRL_CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO
+            // 0x20800406 `_nv058659rm` [D]: NV2080_CTRL_CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO
             // (264 bytes). `source` at +0 (u8), `count` at +1 (u8 <= 16), pairs `(cpu, gpu)` at
             // +0x08 + 16*i and +0x10 + 16*i.
             CMD_TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO => {
-                if params.len() < 264 {
-                    return status::INVALID_PARAM_STRUCT;
-                }
-                let source = params[0];
-                let count = params[1];
-                if count > 16 {
-                    return status::INVALID_ARGUMENT;
-                }
-                if (source >> 4) == 1 {
-                    return status::NOT_SUPPORTED;
-                }
-                if (source >> 4) != 0 {
-                    return status::INVALID_ARGUMENT;
-                }
-                match source {
-                    1 | 2 => {
-                        clear(&mut params[8..8 + 16 * usize::from(count)]);
-                        status::OK
-                    }
-                    3 => {
-                        clear(&mut params[8..24]);
-                        status::OK
-                    }
-                    _ => status::NOT_SUPPORTED,
-                }
+                timer_correlation(&mut *self.engine, entry.gpu_id, params)
             }
             // 0x2080016d `_nv057828rm` [A]: NV2080_CTRL_CMD_GPU_GET_ENCODER_STATS (12 bytes).
             // 0x2080017b `_nv057830rm` [A]: NV2080_CTRL_CMD_GPU_GET_FBC_STATS (12 bytes).

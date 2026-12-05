@@ -4253,6 +4253,29 @@ impl Engine for LiveEngine {
         [self.rd32(TIMER_HI_REG), self.rd32(TIMER_LO_REG)]
     }
 
+    fn ptimer_ns(&mut self, _gpu: u32) -> u64 {
+        for _ in 0..8 {
+            let hi1 = self.rd32(TIMER_HI_REG);
+            let mut lo = 0u32;
+            let mut stable = false;
+            for _ in 0..10 {
+                lo = self.rd32(TIMER_LO_REG);
+                if lo & 0x1f == 0 {
+                    stable = true;
+                    break;
+                }
+            }
+            if !stable {
+                return 0;
+            }
+            let hi2 = self.rd32(TIMER_HI_REG);
+            if hi1 == hi2 {
+                return (u64::from(hi1) << 32) | u64::from(lo);
+            }
+        }
+        0
+    }
+
     fn dummy_page(&mut self, _gpu: u32) -> Option<u64> {
         (self.dummy_page != 0).then_some(self.dummy_page)
     }
@@ -6061,6 +6084,29 @@ impl Engine for LiveEnginePool {
         match self.by_gpu_mut(gpu) {
             Some(e) => e.timestamp(gpu),
             None => [0, 0],
+        }
+    }
+
+    fn cpu_clock(&mut self, source: u8) -> u64 {
+        unsafe extern "C" {
+            fn nv_rs_os_cpu_clock(which: u32) -> u64;
+        }
+        match source {
+            1 => {
+                let t = crate::clock::LinuxClock.system_time();
+                u64::from(t.seconds)
+                    .saturating_mul(1_000_000)
+                    .saturating_add(u64::from(t.microseconds))
+            }
+            2 | 3 => unsafe { nv_rs_os_cpu_clock(u32::from(source)) },
+            _ => 0,
+        }
+    }
+
+    fn ptimer_ns(&mut self, gpu: u32) -> u64 {
+        match self.by_gpu_mut(gpu) {
+            Some(e) => e.ptimer_ns(gpu),
+            None => 0,
         }
     }
 

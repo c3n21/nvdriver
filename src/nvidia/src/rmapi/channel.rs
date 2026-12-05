@@ -288,6 +288,19 @@ pub trait Engine {
     /// after the first-open spine).
     fn timestamp(&mut self, gpu: u32) -> [u32; 2];
 
+    /// Reads host CPU clock for `0x20800406` (`_nv049684rm` / `nv_rs_os_cpu_clock`):
+    /// `1` = OS wall-clock microseconds since epoch, `2` = TSC, `3` = monotonic raw ns.
+    fn cpu_clock(&mut self, _source: u8) -> u64 {
+        0
+    }
+
+    /// Reads GPU PTIMER (`0x9410`/`0x9400`/`0x9410` with `lo & 0x1f == 0` retry, `_nv059597rm`)
+    /// as a 64-bit nanosecond timestamp.
+    fn ptimer_ns(&mut self, gpu: u32) -> u64 {
+        let [hi, lo] = self.timestamp(gpu);
+        (u64::from(hi) << 32) | u64::from(lo)
+    }
+
     /// The dummy page of the zombie-subcontext workaround (`kfifoGetDummyPageMemDesc`,
     /// KernelFifo+0x470; one zeroed 4 KiB page of video memory made by KernelFifo
     /// PostLoad `_nv040427rm`): its physical address. Subcontext 0 of a channel in a
