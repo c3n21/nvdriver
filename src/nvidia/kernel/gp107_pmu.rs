@@ -1033,6 +1033,7 @@ pub(super) struct Session {
     transport: pmu_fbq::Transport,
     gating: [u32; GATING_REGISTERS.len()],
     reset_on_stop: bool,
+    build_keys: Option<[[u8; pmu_fbq::BUILD_FIELD_BYTES]; 2]>,
 }
 
 pub(super) struct SessionStorage(ImageBuffer);
@@ -1058,6 +1059,10 @@ impl SessionStorage {
     pub(super) fn get(&mut self) -> &mut Session {
         unsafe { &mut *self.0.ptr.cast::<Session>().as_ptr() }
     }
+
+    pub(super) fn get_ref(&self) -> &Session {
+        unsafe { &*self.0.ptr.cast::<Session>().as_ptr() }
+    }
 }
 
 impl Drop for SessionStorage {
@@ -1073,7 +1078,12 @@ impl Session {
             transport: pmu_fbq::Transport::for_gp107(),
             gating: [0; GATING_REGISTERS.len()],
             reset_on_stop: false,
+            build_keys: None,
         }
+    }
+
+    pub(super) fn build_keys(&self) -> Option<[[u8; pmu_fbq::BUILD_FIELD_BYTES]; 2]> {
+        self.build_keys
     }
 
     #[inline(never)]
@@ -1094,6 +1104,7 @@ impl Session {
         );
         let result = match &result {
             Ok(receipt) => {
+                self.build_keys = Some(receipt.build);
                 io.note(0x4c47_00d1, u32::from(receipt.falcon_value));
                 io.register_acr_region(&mut self.transport)
                     .and_then(|()| io.bootstrap_sec2(&mut self.transport))

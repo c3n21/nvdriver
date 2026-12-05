@@ -2556,6 +2556,8 @@ pub struct GpuFacts {
     pub pcie_lnkcap: Option<u32>,
     /// Upstream bridge PCIe Link Capabilities (`PCI_EXP_LNKCAP`), read at probe.
     pub upstream_pcie_lnkcap: Option<u32>,
+    /// PMU-keyed short-name lookup state (`_nv019378rm` / `_nv000078rm`, Pascal non-GP100).
+    pub short_name: crate::gpu::short_name::ShortNameState,
     pub props: GpuProps,
 }
 
@@ -2916,6 +2918,7 @@ impl GpuFacts {
             live_ecc_base_dbe: [core::hint::black_box(0); 16],
             pcie_lnkcap: None,
             upstream_pcie_lnkcap: None,
+            short_name: crate::gpu::short_name::ShortNameState::new(),
             props: GpuProps::new(),
         }
     }
@@ -3368,6 +3371,20 @@ pub fn gpu_short_name_string(boot0: u32, params: &mut [u8]) -> NvStatus {
         }
     }
     status::OK
+}
+
+/// 0x20800111 `NV2080_CTRL_CMD_GPU_GET_SHORT_NAME_STRING` for a specific GPU.
+/// Uses the PMU-keyed Table 1 lookup when present on Pascal non-GP100; falls back
+/// to `gpu_short_name_string` otherwise.
+pub fn gpu_short_name_string_for_gpu(gpu: &mut GpuFacts, params: &mut [u8]) -> NvStatus {
+    if gpu.is_pascal_non_gp100()
+        && gpu.short_name.stage != crate::gpu::short_name::ShortNameStage::Unloaded
+    {
+        clear(params);
+        let pci_dev_id = (gpu.pci_device_id >> 16) as u16;
+        return gpu.short_name.lookup(pci_dev_id, pci_dev_id, params);
+    }
+    gpu_short_name_string(gpu.boot0, params)
 }
 
 /// 0x20803801 `NV2080_CTRL_CMD_GRMGR_GET_GR_FS_INFO` (`_nv057954rm` [D], 1928 bytes).
@@ -8718,7 +8735,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
             }
             CMD_GPU_NAME_STRING => gpu_name_string(gpu, params),
-            CMD_GPU_SHORT_NAME_STRING => gpu_short_name_string(gpu.boot0, params),
+            CMD_GPU_SHORT_NAME_STRING => gpu_short_name_string_for_gpu(gpu, params),
             // 0x801307 `_nv022176rm` [A] -> `_nv043913rm` [D]: GV100 FB caps bytes.
             CMD_FB_CAPS_V2 => {
                 params[0] = 0x0b;
