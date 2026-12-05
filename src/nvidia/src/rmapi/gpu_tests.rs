@@ -1679,10 +1679,14 @@ fn ce_all_caps_maxwell_and_pascal_match_stock_580_recordings() {
         status::OK
     );
     assert_eq!(params[0x80], 0x0f);
-    assert_eq!(u16::from_le_bytes([params[0], params[1]]), 0x01e3);
-    assert_eq!(u16::from_le_bytes([params[2], params[3]]), 0x01e3);
-    assert_eq!(u16::from_le_bytes([params[4], params[5]]), 0x03e4);
-    assert_eq!(u16::from_le_bytes([params[6], params[7]]), 0x03e8);
+    // [E]/[D] 580 `_nv018962rm` with the GP102 (chip 0x1e) bindings: OBJCE+278 `_nv018881rm`
+    // sets both BL bits, KernelCE+160 `_nv039700rm` adds no SYSMEM_READ/WRITE bit. This
+    // replaces the earlier 0x01e3/0x01e3/0x03e4/0x03e8 expectation, which no 580 GP10x
+    // binding produces; [O] stock GTX 1060 (GP106, same bindings) answers 0x3e3/0x3e3/0x3e0/0x3e0.
+    assert_eq!(u16::from_le_bytes([params[0], params[1]]), 0x03e3);
+    assert_eq!(u16::from_le_bytes([params[2], params[3]]), 0x03e3);
+    assert_eq!(u16::from_le_bytes([params[4], params[5]]), 0x03e0);
+    assert_eq!(u16::from_le_bytes([params[6], params[7]]), 0x03e0);
 
     // GP100 default fallback stubs CE4/CE5: even with active_nvlink_mask != 0,
     // CE_GET_ALL_CAPS must not advertise unallocatable stubbed engines.
@@ -5259,6 +5263,7 @@ fn r620_resized_controls_execute_cleanly_on_gv100() {
         f.gr_fs = Some(GrFloorsweeping {
             gpc_mask: 0x3f,                                        // 6 GPCs
             tpc_masks: [0x7f, 0x7f, 0x7f, 0x7f, 0x3f, 0x3f, 0, 0], // 40 TPCs -> 80 SMs
+            ppc_masks: [0; 8],
         });
     }
     node.gpus.add(g).unwrap();
@@ -8155,6 +8160,7 @@ fn gv11b_sm72_identity_and_ce_caps_match_xavier() {
     let fs = GrFloorsweeping {
         gpc_mask: 0x1,
         tpc_masks: [0xf, 0, 0, 0, 0, 0, 0, 0],
+        ppc_masks: [0; 8],
     };
     let mut params = [0u8; 16];
     params[0..4].copy_from_slice(&4u32.to_le_bytes());
@@ -8451,4 +8457,125 @@ fn gp106_identity_and_fb_info_match_stock_gtx1060() {
         b"NVIDIA GeForce GTX 1060 6GB"
     );
     assert_eq!(device_name(0x1cff, 0, 0), b"Unknown");
+}
+
+/// PPC masks {0x9, 0x12, 0x4} packed five bits per unit.
+const GTX_1060_PPC: u16 = 0x9 | 0x12 << 5 | 0x4 << 10;
+
+/// [O] stock 580.178.04 on the GTX 1060 6GB (GP106, 2 GPCs x 5 TPCs), cuda_basic capture
+/// 20261204-221741: `0x2080121b` reply. The PPC masks {0x9, 0x12, 0x4} per GPC are the only
+/// three-unit masks whose `_nv032985rm` positions give the recorded local TPC ids.
+#[test]
+fn gp106_global_sm_order_matches_stock_gtx_1060() {
+    let fs = GrFloorsweeping {
+        gpc_mask: 0x3,
+        tpc_masks: [0x1f, 0x1f, 0, 0, 0, 0, 0, 0],
+        ppc_masks: [GTX_1060_PPC, GTX_1060_PPC, 0, 0, 0, 0, 0, 0],
+    };
+    // gpcId, localTpcId, localSmId, globalTpcId, 4 x 0, record +4.
+    const STOCK: [[u16; 9]; 10] = [
+        [0, 0, 0, 0, 0, 0, 0, 0, 0],
+        [1, 0, 0, 1, 0, 0, 0, 0, 0],
+        [0, 2, 0, 2, 0, 0, 0, 0, 1],
+        [1, 2, 0, 3, 0, 0, 0, 0, 1],
+        [0, 4, 0, 4, 0, 0, 0, 0, 2],
+        [1, 4, 0, 5, 0, 0, 0, 0, 2],
+        [0, 1, 0, 6, 0, 0, 0, 0, 3],
+        [1, 1, 0, 7, 0, 0, 0, 0, 3],
+        [0, 3, 0, 8, 0, 0, 0, 0, 4],
+        [1, 3, 0, 9, 0, 0, 0, 0, 4],
+    ];
+    let mut expected = [0u8; 9240];
+    for (sm, words) in STOCK.iter().enumerate() {
+        for (index, word) in words.iter().enumerate() {
+            expected[18 * sm + 2 * index..18 * sm + 2 * index + 2]
+                .copy_from_slice(&word.to_le_bytes());
+        }
+    }
+    expected[0x2400] = 10; // numSm
+    expected[0x2402] = 10; // numTpc
+    let mut params = [0xa5u8; 9240];
+    assert_eq!(
+        gr_global_sm_order_for_arch([0x130, 6, 0xa1], &fs, &mut params),
+        status::OK
+    );
+    assert_eq!(params, expected);
+    assert_eq!(
+        GrFloorsweeping::pack_ppc_masks([0x9, 0x12, 0x4]),
+        Some(GTX_1060_PPC)
+    );
+    assert_eq!(GrFloorsweeping::pack_ppc_masks([0x20, 0, 0]), None);
+}
+
+/// Without PPC masks (not read from the GPU) Pascal keeps the previous round-robin answer,
+/// and GV100 is unchanged by the PPC masks.
+#[test]
+fn global_sm_order_falls_back_without_ppc_masks() {
+    let mut fs = GrFloorsweeping {
+        gpc_mask: 0x3,
+        tpc_masks: [0x1f, 0x1f, 0, 0, 0, 0, 0, 0],
+        ppc_masks: [0; 8],
+    };
+    let mut pascal = [0u8; 9240];
+    gr_global_sm_order_for_arch([0x130, 6, 0xa1], &fs, &mut pascal);
+    let mut volta = [0u8; 9240];
+    gr_global_sm_order_for_arch([0x140, 0, 0xa1], &fs, &mut volta);
+    fs.ppc_masks[0] = GTX_1060_PPC;
+    fs.ppc_masks[1] = GTX_1060_PPC;
+    let mut volta_ppc = [0u8; 9240];
+    gr_global_sm_order_for_arch([0x140, 0, 0xa1], &fs, &mut volta_ppc);
+    assert_eq!(volta, volta_ppc);
+    // Round robin: SM 2 is GPC 0 TPC 1 with record +4 left 0.
+    assert_eq!(
+        &pascal[36..54],
+        &[0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    );
+}
+
+/// [O] stock GTX 1060 `0x20801227` (48 bytes); GV100 keeps its table.
+#[test]
+fn gp106_gr_caps_v2_matches_stock_gtx_1060() {
+    const STOCK: [u8; 23] = [
+        0xb0, 0x62, 0, 0, 0, 0, 0, 0x01, 0, 0, 0, 0x10, 0x01, 0x08, 0, 0x10, 0x10, 0, 0, 0, 0x04,
+        0x83, 0,
+    ];
+    let mut params = [0xa5u8; 48];
+    assert_eq!(
+        gr_caps_v2_for_arch([0x130, 6, 0xa1], &mut params),
+        status::OK
+    );
+    assert_eq!(&params[..23], &STOCK);
+    assert!(params[23..]
+        .iter()
+        .enumerate()
+        .all(|(i, &b)| b == u8::from(i + 23 == 0x28)));
+    let (mut volta, mut plain) = ([0u8; 48], [0u8; 48]);
+    gr_caps_v2_for_arch([0x140, 0, 0xa1], &mut volta);
+    gr_caps_v2(&mut plain);
+    assert_eq!(volta, plain);
+    // GP107: +15b9 only; GP100: +15b7/+15be/+15bf.
+    gr_caps_v2_for_arch([0x130, 7, 0xa1], &mut params);
+    assert_eq!((params[0x14], params[0x15]), (0x04, 0x82));
+    gr_caps_v2_for_arch([0x130, 0, 0xa1], &mut params);
+    assert_eq!((params[0x14], params[0x15]), (0xe4, 0x80));
+}
+
+/// [O] stock GTX 1060 `0x20802a0a`: 0x3e3 0x3e3 0x3e0 0x3e0, present 0xf.
+#[test]
+fn gp106_ce_all_caps_matches_stock_gtx_1060() {
+    let mut regs = [0xbadf_1000u32; kernel_ce::REGISTERS.len()];
+    regs[0] = 2;
+    regs[1] = 3;
+    regs[2] = 0xf;
+    regs[3] = 0xf;
+    regs[9] = (1 << 30) | 2;
+    regs[10] = (1 << 30) | 3;
+    let arch = [0x130, 6, 0xa1];
+    let map = CeMapping::from_registers_for_arch(arch, &regs).unwrap();
+    let mut params = [0xa5u8; 136];
+    assert_eq!(ce_all_caps_for_arch(arch, 0, &map, &mut params), status::OK);
+    let mut expected = [0u8; 136];
+    expected[..8].copy_from_slice(&[0xe3, 0x03, 0xe3, 0x03, 0xe0, 0x03, 0xe0, 0x03]);
+    expected[0x80] = 0x0f;
+    assert_eq!(params, expected);
 }

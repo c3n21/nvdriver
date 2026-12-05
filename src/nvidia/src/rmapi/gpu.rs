@@ -2423,6 +2423,11 @@ pub struct PciBars {
 pub struct GrFloorsweeping {
     pub gpc_mask: u32,
     pub tpc_masks: [u32; 8],
+    /// Pascal: GPC+c30+4n (TPC mask of PPC unit n) per logical GPC as the GR bring-up read
+    /// them (`kernel/gp107_gr.rs` `Topology`), five bits per unit at bit 5n
+    /// ([`Self::pack_ppc_masks`]); all zero where the registers were not read. Packed because
+    /// the GP10x bring-up keeps several copies of this record in one 1 KiB stack frame.
+    pub ppc_masks: [u16; 8],
 }
 
 impl GrFloorsweeping {
@@ -2451,6 +2456,28 @@ impl GrFloorsweeping {
         Self {
             gpc_mask,
             tpc_masks,
+            ppc_masks: [0; 8],
+        }
+    }
+
+    /// Packs the three PPC masks of a GPC; `None` when a mask has a TPC above bit 4
+    /// (Pascal GPCs have at most five TPCs).
+    pub fn pack_ppc_masks(masks: [u8; 3]) -> Option<u16> {
+        let mut packed = 0u16;
+        for (unit, &mask) in masks.iter().enumerate() {
+            if mask >= 0x20 {
+                return None;
+            }
+            packed |= u16::from(mask) << (5 * unit);
+        }
+        Some(packed)
+    }
+
+    /// The TPC mask of PPC unit `unit` (0..3) of logical GPC `gpc`.
+    pub fn ppc_mask(&self, gpc: usize, unit: usize) -> u32 {
+        match self.ppc_masks.get(gpc) {
+            Some(&packed) if unit < 3 => u32::from(packed >> (5 * unit)) & 0x1f,
+            _ => 0,
         }
     }
 }
@@ -3729,6 +3756,41 @@ pub fn gr_caps_v2(params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// Architecture-aware `0x20801227`. GV100 and others: [`gr_caps_v2`]. Pascal: the 23 bytes
+/// the physical builder `_nv032908rm` (Graphics caps, copied by `_nv041013rm`) produces from
+/// the Graphics properties of the chip (`_nv005782rm`, executed per chip HAL index, [E]) and
+/// of InitLocked (`_nv033663rm`), with the SKU properties GPU+541b/541d/541e/541f/5419
+/// (`_nv030821rm`, fuse-derived branding) clear, as the GeForce GTX 1060 answers [O].
+/// Byte 0x14 bit 2 (Falcon+1b1) is taken as set, as both recordings show.
+pub fn gr_caps_v2_for_arch(arch: [u32; 3], params: &mut [u8]) -> NvStatus {
+    if arch[0] != 0x130 || params.len() < 0x29 {
+        return gr_caps_v2(params);
+    }
+    clear(params);
+    // +0..1 |= 0x2b0; GPU+541b clear -> InitLocked sets Graphics+158b (0x40), not +1589/+158a.
+    params[0x00] = 0xb0;
+    params[0x01] = 0x02 | 0x20 | 0x40;
+    params[0x07] = 0x01; // always
+    params[0x0b] = 0x10; // always
+    params[0x0c] = 0x01; // Graphics+158f = 1 on every Pascal chip
+    params[0x0d] = 0x08; // always (|0x80 with GPU+541e)
+    params[0x0f] = 0x10;
+    params[0x10] = 0x10;
+    params[0x14] = 0x04; // Falcon+1b1
+                         // Graphics+159b = 1 on every Pascal chip (0x80).
+    params[0x15] = 0x80;
+    match arch[1] {
+        // GP100: +15b7 (0x20), +15be (0x40), +15bf (0x80) of byte 0x14.
+        0 => params[0x14] |= 0x20 | 0x40 | 0x80,
+        // GP102/GP104/GP106: +15b8 (1), +15b9 (2).
+        2 | 4 | 6 => params[0x15] |= 0x01 | 0x02,
+        // GP107/GP108: +15b9 only.
+        _ => params[0x15] |= 0x02,
+    }
+    params[0x28] = 1;
+    status::OK
+}
+
 /// 0x2080121b `NV2080_CTRL_CMD_GR_GET_GLOBAL_SM_ORDER` (`_nv058169rm` [D], 9240 bytes):
 /// round-robin across active GPCs and their active TPCs, `sms_per_tpc` SMs per TPC, 9 x u16 per SM.
 pub fn gr_global_sm_order(fs: &GrFloorsweeping, params: &mut [u8]) -> NvStatus {
@@ -3751,6 +3813,9 @@ pub fn gr_global_sm_order_for_arch(
     } else {
         (18usize, 0x2400usize)
     };
+    if arch[0] == 0x130 && fs.ppc_masks.iter().any(|&mask| mask != 0) {
+        return pascal_global_sm_order(fs, params, entry_stride, tail_offset);
+    }
     let (sms_per_tpc, _) = gr_arch_sm_params(arch);
     let gpc_count = (fs.gpc_mask.count_ones() as usize).min(fs.tpc_masks.len());
     let mut num_tpc = 0u16;
@@ -3801,6 +3866,60 @@ pub fn gr_global_sm_order_for_arch(
     status::OK
 }
 
+/// Pascal (GP100..GP108) `0x2080121b`: `_nv058169rm` copies the KernelGraphics static table,
+/// which the physical control `0x20800a23` (`_nv057938rm`) fills through Graphics+10d0
+/// `_nv032933rm` from the SM-id table that Graphics+b18 `_nv033219rm` built
+/// ([`crate::gpu::gr_init::pascal_sm_ids`]). Per SM, nine u16: record +0 (GPC),
+/// Graphics+a90 position of record +4 (local TPC), record +8 (0), +c (global TPC = SM id),
+/// +10, +14, +20 (not written by `_nv033219rm`: 0), Graphics+a98 `_nv033022rm` (returns 0),
+/// record +4. `numSm` = SM count, `numTpc` = entries with record +8 == 0.
+fn pascal_global_sm_order(
+    fs: &GrFloorsweeping,
+    params: &mut [u8],
+    entry_stride: usize,
+    tail_offset: usize,
+) -> NvStatus {
+    use crate::gpu::gr_init::{pascal_sm_ids, MAX_GPCS};
+    let gpcs = (fs.gpc_mask.count_ones() as usize).min(MAX_GPCS);
+    let mut tpc_counts = [0u32; MAX_GPCS];
+    let mut ppc_masks = [[0u32; 3]; MAX_GPCS];
+    for gpc in 0..gpcs {
+        tpc_counts[gpc] = fs.tpc_masks[gpc].count_ones();
+        for (unit, mask) in ppc_masks[gpc].iter_mut().enumerate() {
+            *mask = fs.ppc_mask(gpc, unit);
+        }
+    }
+    let emit = |sm: usize, entry: crate::gpu::gr_init::PascalSm| {
+        let words: [u16; 9] = [
+            u16::from(entry.gpc),
+            u16::from(entry.logical),
+            0,
+            sm as u16,
+            0,
+            0,
+            0,
+            0,
+            u16::from(entry.tpc),
+        ];
+        let base = sm * entry_stride;
+        for (index, &word) in words.iter().enumerate() {
+            params[base + 2 * index] = word as u8;
+            params[base + 2 * index + 1] = (word >> 8) as u8;
+        }
+        Ok(())
+    };
+    let count = match pascal_sm_ids(&tpc_counts[..gpcs], &ppc_masks[..gpcs], 3, emit) {
+        Ok(count) => count,
+        Err(status) => return status,
+    };
+    // numSm, then numTpc: one SM per TPC, so every entry has record +8 == 0.
+    for offset in [tail_offset, tail_offset + 2] {
+        params[offset] = count as u8;
+        params[offset + 1] = (count >> 8) as u8;
+    }
+    status::OK
+}
+
 /// 0x20802a0a `NV2080_CTRL_CMD_CE_GET_ALL_CAPS` (`_nv057478rm`, 136 bytes).
 ///
 /// Matches GV100 PCE-LCE auto-config table (`DAT_00f8f4a0` in `_nv039739rm`):
@@ -3835,9 +3954,10 @@ pub fn ce_all_caps(active_nvlink_mask: u32, params: &mut [u8]) -> NvStatus {
 ///   `BL_SIZE_GT_64K`): async CE = `0x0360` (`SYSMEM | P2P | NONPIPELINED_BL | PIPELINED_BL`),
 ///   GRCE (CE2) = `0x0361` (`GRCE | 0x0360`), `present` from `mapping` (`0x05` on GM10x/GM206,
 ///   `0x07` on GM200/GM204; verified against bare-metal Tesla M10 recording in #245).
-/// - Pascal (`0x130`): `BL_SIZE_GT_64K` (`0x80`) supported; GRCE0/1 = `0x01e3` (shared) or
-///   `0x01e1`, async CE2 = `0x03e4` (`SYSMEM_READ`), async CE3 = `0x03e8` (`SYSMEM_WRITE`),
-///   GP100 NVLink CEs 4..5 = `0x03f0`, `present` from `mapping` (#177).
+/// - Pascal GP102..GP108 (`0x130`, impl != 0): GRCE0/1 = `0x03e3` (shared) or `0x03e1`, every
+///   other LCE `0x03e0` (REA of `_nv018962rm` and its GP10x bindings, [O] GTX 1060).
+/// - GP100 (`0x130:0`): PCIe values of #286; with NVLink GRCE0/1 = `0x01e3`/`0x01e1`,
+///   CE2 = `0x03e4`, CE3 = `0x03e8`, CEs 4..5 = `0x03f0`; `present` from `mapping`.
 /// - Volta (`0x140`, GV100) and default: delegates verbatim to [`ce_all_caps`].
 pub fn ce_all_caps_for_arch(
     arch: [u32; 3],
@@ -3905,6 +4025,23 @@ pub fn ce_all_caps_for_arch(
                             }
                         }
                         _ => 0x0360,
+                    }
+                } else if arch[1] != 0 {
+                    // GP102..GP108 (`_nv018962rm` with the chip-0x1e..0x22 bindings, [E]):
+                    // byte 0 = GRCE (`_nv018998rm`) | SHARED (OBJCE+2a0 `_nv019004rm`) | 0x60
+                    // | 0x80 (OBJCE+45b = 1, `_nv005813rm`); byte 1 = 0x03 (OBJCE+278
+                    // `_nv018881rm` sets both BL outputs; +2f0 `_nv019012rm` returns 0).
+                    // KernelCE+160 is `_nv039700rm` (empty), so no SYSMEM_READ/WRITE bits.
+                    // [O] GTX 1060 (GP106): 0x3e3 0x3e3 0x3e0 0x3e0, present 0xf.
+                    match lce {
+                        0 | 1 => {
+                            if mapping.grce_shared(lce) {
+                                0x03e3
+                            } else {
+                                0x03e1
+                            }
+                        }
+                        _ => 0x03e0,
                     }
                 } else {
                     match lce {
@@ -8161,7 +8298,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 None => status::NOT_SUPPORTED,
             },
             CMD_GR_CAPS_V2 => match &gpu.gr_fs {
-                Some(_) => gr_caps_v2(params),
+                Some(_) => gr_caps_v2_for_arch(gpu.arch(), params),
                 None => status::NOT_SUPPORTED,
             },
             CMD_GR_GLOBAL_SM_ORDER => match &gpu.gr_fs {
@@ -8632,6 +8769,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 let fs = gpu.gr_fs.unwrap_or(GrFloorsweeping {
                     gpc_mask: 0x3f,
                     tpc_masks: [0x7f, 0x7f, 0x7f, 0x7f, 0x3f, 0x3f, 0, 0],
+                    ppc_masks: [0; 8],
                 });
                 let gpc_id = get(params, 0) as usize;
                 if gpc_id >= fs.gpc_mask.count_ones() as usize || gpc_id >= fs.tpc_masks.len() {
@@ -8649,6 +8787,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 let fs = gpu.gr_fs.unwrap_or(GrFloorsweeping {
                     gpc_mask: 0x3f,
                     tpc_masks: [0x7f, 0x7f, 0x7f, 0x7f, 0x3f, 0x3f, 0, 0],
+                    ppc_masks: [0; 8],
                 });
                 let gpc_id = get(params, 0) as usize;
                 if gpc_id >= fs.gpc_mask.count_ones() as usize {
