@@ -34,6 +34,7 @@
 //! Not modelled: the MIG filter `_nv041750rm` and the decompression-engine substitution
 //! `_nv039783rm` of the handler, neither of which changed an entry in the executed cases.
 use super::class_db::{self, DisplayFuse, Stage};
+use super::{class_db_gv100, class_db_pascal};
 use crate::rmapi::status;
 use nv_rs_abi::NvStatus;
 
@@ -311,11 +312,33 @@ pub static ENGINE_TABLE: [(u32, u32, bool, u32); 57] = [
 /// for each valid table entry whose engine descriptor still owns a class record. Words
 /// after the list are not written.
 pub fn engines(stage: Stage, params: &mut [u8]) -> NvStatus {
+    engines_of(&class_db_gv100::DESCRIPTORS, stage, params)
+}
+
+/// The chip's class-to-engine list for Pascal GP102..GP108: the GPU+0x2e8 getter the OBJGPU
+/// binder `_nv005978rm` selects by chip HAL (`_nv030504rm` GP102/GP104, `_nv030505rm`
+/// GP106/GP107, `_nv030506rm` GP108). `_nv031028rm` appends it to the generic and
+/// engine-less class lists, whose records all belong to the GPU engine 0x7ef3cb00, which
+/// is not in [`ENGINE_TABLE`]; for the engine list this table alone decides. `None` for
+/// every other GPU, which keeps the GV100 descriptor list.
+pub fn pascal_chip_descriptors(arch: [u32; 3]) -> Option<&'static [(u32, u32)]> {
+    match arch {
+        [0x130, 2 | 4, _] => Some(&class_db_pascal::GP102_GP104),
+        [0x130, 6 | 7, _] => Some(&class_db_pascal::GP106_GP107),
+        [0x130, 8, _] => Some(&class_db_pascal::GP108),
+        _ => None,
+    }
+}
+
+/// [`engines`] over the class database built from `descriptors`.
+pub fn engines_of(descriptors: &'static [(u32, u32)], stage: Stage, params: &mut [u8]) -> NvStatus {
     let mut count = 0usize;
     // By reference: iterating the table by value copies it with a memcpy call, which the
     // kernel build of this crate does not link.
     for (_, descriptor, valid, reported) in ENGINE_TABLE.iter() {
-        if !valid || !class_db::records(stage).any(|(_, engine)| engine == *descriptor) {
+        if !valid
+            || !class_db::records_of(descriptors, stage).any(|(_, engine)| engine == *descriptor)
+        {
             continue;
         }
         let offset = 4 + 4 * count;
@@ -368,6 +391,7 @@ pub(crate) fn gtx_1080_ti_engines(params: &mut [u8]) -> NvStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    extern crate std;
 
     #[test]
     fn gtx_1080_ti_engines_rejects_short_buffer_without_writes() {
@@ -377,6 +401,79 @@ mod tests {
             status::INVALID_PARAM_STRUCT
         );
         assert_eq!(params, [0xa5; ENGINES_BYTES - 1]);
+    }
+
+    fn words(block: &[u8]) -> std::vec::Vec<u32> {
+        let count = u32::from_le_bytes(block[..4].try_into().unwrap()) as usize;
+        (0..=count)
+            .map(|i| u32::from_le_bytes(block[4 * i..4 * i + 4].try_into().unwrap()))
+            .collect()
+    }
+
+    /// Pascal GP10x copy-engine topology read as unanswered registers (the default
+    /// `0x130` topology), display fused off.
+    fn pascal_stage(implementation: u32) -> Stage {
+        let arch = [0x130, implementation, 0xa1];
+        let mapping =
+            CeMapping::from_registers_for_arch(arch, &[0xbadf_5040; REGISTERS.len()]).unwrap();
+        stage(DisplayFuse { jtag: 0xa, fuse: 1 }, &mapping)
+    }
+
+    #[test]
+    fn gp106_engine_list_is_the_stock_gtx_1060_reply() {
+        let arch = [0x130, 6, 0xa1];
+        let chip = pascal_chip_descriptors(arch).unwrap();
+        let mut block = [0xa5u8; ENGINES_BYTES];
+        assert_eq!(engines_of(chip, pascal_stage(6), &mut block), status::OK);
+        // [O] stock 580.178.04 on the GTX 1060 6GB (10de:1c03), cap-cuda_basic.jsonl.
+        assert_eq!(
+            words(&block),
+            [9, 1, 9, 0xa, 0xb, 0xc, 0x13, 0x1b, 0x22, 0x26]
+        );
+        assert_eq!(&block[40..44], &[0xa5; 4]);
+    }
+
+    #[test]
+    fn gp102_engine_list_matches_the_recorded_gtx_1080_ti_reply() {
+        let chip = pascal_chip_descriptors([0x130, 2, 0xa1]).unwrap();
+        let mut from_table = [0xa5u8; ENGINES_BYTES];
+        assert_eq!(
+            engines_of(chip, pascal_stage(2), &mut from_table),
+            status::OK
+        );
+        let mut recorded = [0xa5u8; ENGINES_BYTES];
+        assert_eq!(gtx_1080_ti_engines(&mut recorded), status::OK);
+        assert_eq!(words(&from_table), words(&recorded));
+    }
+
+    #[test]
+    fn pascal_chip_tables_follow_the_original_hal_binding() {
+        let gp102 = pascal_chip_descriptors([0x130, 2, 0]).unwrap();
+        let gp106 = pascal_chip_descriptors([0x130, 6, 0]).unwrap();
+        assert!(core::ptr::eq(
+            gp102,
+            pascal_chip_descriptors([0x130, 4, 0]).unwrap()
+        ));
+        assert!(core::ptr::eq(
+            gp106,
+            pascal_chip_descriptors([0x130, 7, 0]).unwrap()
+        ));
+        let nvenc = |list: &[(u32, u32)]| {
+            list.iter()
+                .filter(|(_, engine)| engine & !0xff == 0xe97b_6c00)
+                .count()
+        };
+        assert_eq!(
+            (
+                nvenc(gp102),
+                nvenc(gp106),
+                nvenc(pascal_chip_descriptors([0x130, 8, 0]).unwrap())
+            ),
+            (2, 1, 0)
+        );
+        for arch in [[0x130, 0, 0], [0x140, 0, 0], [0x120, 4, 0], [0x170, 2, 0]] {
+            assert!(pascal_chip_descriptors(arch).is_none());
+        }
     }
 
     #[test]

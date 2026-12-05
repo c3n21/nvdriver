@@ -8559,6 +8559,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             CMD_HOST_CAPS => host_caps(&system, &gpu.props, params),
             CMD_ENGINES => {
                 let stage = gpu.engine_stage();
+                let pascal_chip = kernel_ce::pascal_chip_descriptors(gpu.arch());
                 let p2000_mobile = gpu.swept && gpu.is_quadro_p2000_mobile();
                 let gtx_1080_ti = gpu.swept
                     && gpu.pci_device_id == 0x1b06_10de
@@ -8574,10 +8575,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 if gtx_1080_ti {
                     return kernel_ce::gtx_1080_ti_engines(params);
                 }
-                match stage {
-                    Some(stage) => kernel_ce::engines(stage, params),
+                match (stage, pascal_chip) {
+                    (Some(stage), Some(chip)) => kernel_ce::engines_of(chip, stage, params),
+                    (Some(stage), None) => kernel_ce::engines(stage, params),
                     // The copy-engine registers were never read from the GPU.
-                    None => status::NOT_SUPPORTED,
+                    (None, _) => status::NOT_SUPPORTED,
                 }
             }
             vaspace::CMD_VA_CAPS => self.va_caps(&entry, params),

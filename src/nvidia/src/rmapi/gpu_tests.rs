@@ -8278,9 +8278,25 @@ fn gp102_recorded_engine_list_is_board_scoped() {
                 kernel_ce::quadro_p2000_mobile_engines(&mut expected),
                 status::OK
             );
+        } else if pci == 0x1c03_10de {
+            // [O] stock 580.178.04 on the GTX 1060 6GB (GP106, 10de:1c03):
+            // lab-results/20261204-221741-stock-capture/cap-cuda_basic.jsonl, pout of
+            // 0x20800170. The GP106 class-to-engine list `_nv030505rm` has NVENC0 only.
+            expected[..4].copy_from_slice(&9u32.to_le_bytes());
+            for (i, engine) in [1u32, 9, 10, 11, 12, 0x13, 0x1b, 0x22, 0x26]
+                .iter()
+                .enumerate()
+            {
+                expected[4 + 4 * i..8 + 4 * i].copy_from_slice(&engine.to_le_bytes());
+            }
         } else {
-            let stage = node.gpus.facts(0xb300).unwrap().engine_stage().unwrap();
-            assert_eq!(kernel_ce::engines(stage, &mut expected), status::OK);
+            let facts = node.gpus.facts(0xb300).unwrap();
+            let stage = facts.engine_stage().unwrap();
+            let chip = kernel_ce::pascal_chip_descriptors(facts.arch()).unwrap();
+            assert_eq!(
+                kernel_ce::engines_of(chip, stage, &mut expected),
+                status::OK
+            );
         }
         let who = caller(0, false, 1);
         let client = root(&mut node, &who);

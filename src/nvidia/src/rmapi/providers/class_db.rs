@@ -128,7 +128,15 @@ pub const fn map_class_for_arch(arch: [u32; 3], class: u32) -> Option<u32> {
 
 /// The database records in order: `_nv030181rm`, then the deletions of the stage.
 pub fn records(stage: Stage) -> impl Iterator<Item = (u32, u32)> {
-    DESCRIPTORS.iter().copied().filter(move |(class, engine)| {
+    records_of(&DESCRIPTORS, stage)
+}
+
+/// The records `_nv030181rm` keeps from `descriptors`, then the deletions of the stage.
+pub fn records_of(
+    descriptors: &'static [(u32, u32)],
+    stage: Stage,
+) -> impl Iterator<Item = (u32, u32)> {
+    descriptors.iter().copied().filter(move |(class, engine)| {
         *class != u32::MAX && *engine != ENGINE_INVALID && !stage.removed(*engine)
     })
 }
