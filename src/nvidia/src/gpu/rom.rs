@@ -5,6 +5,10 @@ use nv_rs_abi::NvStatus;
 
 pub const PROM_BASE: u32 = 0x0030_0000;
 pub const GV100_MAX_BYTES: usize = 0x0008_0000;
+/// GP106 (chip HAL 0x20) VBIOS acquisition capacity: `_nv006018rm` binds
+/// VBIOS+0x158 to `_nv059974rm`, which returns 0x40000 (GV100 binds
+/// `_nv059975rm`, 0x80000).
+pub const GP106_MAX_BYTES: usize = 0x0004_0000;
 
 /// Selected physical policy, not proof that PROM is the winning VBIOS source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,21 +16,29 @@ pub struct PromSelection {
     max_bytes: usize,
 }
 impl PromSelection {
-    /// Exact known GV100 PF monolithic subset. Architecture/implementation must
-    /// come from the owning GPU's admitted boot tuple, not a user request.
+    /// Exact known GV100 and GP106 PF monolithic subsets. Architecture/
+    /// implementation must come from the owning GPU's admitted boot tuple
+    /// (PMC_BOOT_42 bits 29:24 and 23:20), not a user request.
     pub fn select(
         architecture: u32,
         implementation: u32,
         runtime: RuntimeVariant,
     ) -> Result<Self, NvStatus> {
-        if architecture != 0x14 || implementation != 0 || runtime != RuntimeVariant::PfMonolithic {
+        if runtime != RuntimeVariant::PfMonolithic {
             return Err(NvStatus::NOT_SUPPORTED);
         }
-        // _nv006045rm chipHal35 +198 selects _nv057325rm (true).
-        // _nv059975rm VBIOS +158 supplies the acquisition capacity.
-        Ok(Self {
-            max_bytes: GV100_MAX_BYTES,
-        })
+        let max_bytes = match (architecture, implementation) {
+            // _nv006045rm chipHal35 +198 selects _nv057325rm (true).
+            // _nv059975rm VBIOS +158 supplies the acquisition capacity.
+            (0x14, 0) => GV100_MAX_BYTES,
+            // GP106, chip HAL 0x20 with RM HAL 2: _nv006045rm +198 selects the
+            // same _nv057325rm (true); VBIOS +158 is _nv059974rm (0x40000).
+            // GPU+2120 +300 is _nv052404rm (returns 0, no register access), so
+            // the source-3 read path _nv054392rm stays pure BAR0 reads.
+            (0x13, 6) => GP106_MAX_BYTES,
+            _ => return Err(NvStatus::NOT_SUPPORTED),
+        };
+        Ok(Self { max_bytes })
     }
     pub const fn max_bytes(self) -> usize {
         self.max_bytes
@@ -106,6 +118,18 @@ mod tests {
         }
         assert!(PromSelection::select(0x14, 1, RuntimeVariant::PfMonolithic).is_err());
         assert!(PromSelection::select(0x15, 0, RuntimeVariant::PfMonolithic).is_err());
+        // GP102/GP104/GP107 are not admitted: only GP106's capacity binding was read.
+        for implementation in [2, 4, 7] {
+            assert!(
+                PromSelection::select(0x13, implementation, RuntimeVariant::PfMonolithic).is_err()
+            );
+        }
+        assert!(PromSelection::select(0x13, 6, RuntimeVariant::PfKernelOnly).is_err());
+        let gp106 = PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic).unwrap();
+        assert_eq!(gp106.max_bytes(), GP106_MAX_BYTES);
+        assert!(gp106.validate_length(0x40000).is_ok());
+        assert!(gp106.validate_length(0x40004).is_err());
+        assert!(gp106.validate_range(0x3fffc, 8).is_err());
     }
     #[test]
     fn aligned_capture_and_failure_are_explicit() {

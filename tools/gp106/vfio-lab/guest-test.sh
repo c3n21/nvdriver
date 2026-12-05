@@ -90,6 +90,14 @@ rust)
     run lspci_after 20 lspci -nnvvv -s "$BDF"
     dmesg >"$R/dmesg-after-baseline.txt"
     umount /sys/module /proc/driver 2>/dev/null
+    # gp106_vbios_prom=1: the read-only PROM image (taken at first open) and the
+    # bring-up notes 0x4c4701e0..0x4c4701eb that describe it and the TSENSE words.
+    case " $LAB_MODPARAMS " in *" gp106_vbios_prom=1 "*)
+        timeout 20 cat /proc/driver/nvidia/gpus/"$BDF"/vbios >"$R/vbios-prom.rom" 2>"$R/vbios-prom.err"
+        log "step vbios-prom rc=$? bytes=$(stat -c %s "$R/vbios-prom.rom" 2>/dev/null) sha256=$(sha256sum "$R/vbios-prom.rom" | cut -c1-16)"
+        grep -E 'bringup note 4c4701e[0-9a-b]' "$R/dmesg-after-baseline.txt" >"$R/vbios-prom-notes.txt"
+        ;;
+    esac
     umount /dev/nvidia0 /dev/nvidia-uvm /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null
     echo "$BDF" >/sys/bus/pci/drivers/nvidia_rs/unbind 2>/dev/null
     run rmmod 60 rmmod nvidia_rs

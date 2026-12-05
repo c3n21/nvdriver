@@ -1,0 +1,181 @@
+//! GP106 (chip HAL 0x20) GPU temperature as 580.178.04 computes it. Read-only.
+//!
+//! The `NV2080_CTRL_CMD_THERMAL_SYSTEM_EXECUTE_V2` sensor reading (opcode
+//! 0x1500, `_nv059402rm`) goes through `_nv059407rm` to the THERM channel that
+//! the VBIOS thermal channel table names for the channel type
+//! (`_nv059422rm`), then through the channel's device object:
+//!
+//! - `_nv016168rm` (device channel, vtable +0x50): device reading, then scale,
+//!   offset and clamp from the channel object;
+//! - `_nv016221rm`/`_nv016222rm` (GPU device, vtable +0x50) ->
+//!   `_nv059099rm` -> Therm+0x1b0 = `_nv059302rm` on chip HAL 0x20: one read of
+//!   `0x20460 + 4 * provider`, retried while the sensor is not ready.
+//!
+//! No register is written anywhere in this path.
+use super::thermal_power::NvTemp;
+use nv_rs_abi::NvStatus;
+
+/// `NV_THERM` TSENSE provider register base read by `_nv059302rm`.
+pub const TSENSE_BASE: u32 = 0x0002_0460;
+/// Therm+0x260 on chip HAL 0x20 is `_nv058971rm`: four GPU providers.
+pub const PROVIDERS: u8 = 4;
+/// 580's `NV2080_CTRL_THERMAL` channel type 0, the one the first GPU provider
+/// of opcode 0x1500 maps to (`_nv059402rm` -> `_nv059407rm` edx 1 ->
+/// `_nv059422rm(.., 0)`).
+pub const GPU_CHANNEL_TYPE: usize = 0;
+
+const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
+const INVALID_STATE: NvStatus = NvStatus(0x40);
+
+/// `_nv059302rm` bound check and register: `provider < _nv058971rm()`, else
+/// NV_ERR_INVALID_ARGUMENT before any read.
+pub const fn sensor_register(provider: u8) -> Result<u32, NvStatus> {
+    if provider >= PROVIDERS {
+        return Err(INVALID_ARGUMENT);
+    }
+    Ok(TSENSE_BASE + 4 * provider as u32)
+}
+
+/// `_nv059302rm` decode: bits 30:29 zero is NV_ERR_INVALID_STATE (sensor not
+/// ready; `_nv059099rm` retries it against its timeout); value 2 only logs.
+/// Bits 16:3 are a signed 9.5 temperature, returned as 24.8 (`NvTemp`).
+pub const fn decode_sensor(raw: u32) -> Result<NvTemp, NvStatus> {
+    if (raw >> 29) & 3 == 0 {
+        return Err(INVALID_STATE);
+    }
+    Ok(NvTemp::from_tsense_raw(raw))
+}
+
+/// Therm+0x1b8 `_nv059294rm`: physical range of a GPU provider, 24.8.
+pub const fn provider_range(provider: u8) -> Result<(NvTemp, NvTemp), NvStatus> {
+    match provider {
+        0 => Ok((NvTemp(-0x2800), NvTemp(0x8700))),
+        1..=3 => Ok((NvTemp(-0x1_0000), NvTemp(0xfff8))),
+        _ => Err(INVALID_ARGUMENT),
+    }
+}
+
+/// Channel parameters of `_nv016168rm`: object +0x26 (signed 8.8 scale),
+/// +0x28 (signed offset, 24.8 units), +0x34/+0x38 (clamp, 24.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Channel {
+    pub scale: i16,
+    pub offset: i16,
+    pub min: NvTemp,
+    pub max: NvTemp,
+}
+
+impl Channel {
+    /// A device channel of the version 0x10, five-byte VBIOS channel table:
+    /// scale 1.0 and offset 0, clamped to the provider's range (the same
+    /// values the GP107 PMU group serializer writes and stock 580 matched).
+    pub const fn device_default(provider: u8) -> Result<Self, NvStatus> {
+        match provider_range(provider) {
+            Ok((min, max)) => Ok(Self {
+                scale: 0x100,
+                offset: 0,
+                min,
+                max,
+            }),
+            Err(status) => Err(status),
+        }
+    }
+
+    /// `_nv016168rm` after a successful device read: `t = scale * reading`,
+    /// `t >> 8` rounded away from zero when bit 7 of `t` is set, plus the
+    /// offset, then `max(min)` and `min(max)` in that order.
+    pub const fn apply(self, reading: NvTemp) -> NvTemp {
+        let t = (self.scale as i32).wrapping_mul(reading.0);
+        let mut value = t >> 8;
+        if t & 0x80 != 0 {
+            value = if t < 0 { value - 1 } else { value + 1 };
+        }
+        let mut value = value.wrapping_add(self.offset as i32);
+        if self.min.0 >= value {
+            value = self.min.0;
+        }
+        if self.max.0 <= value {
+            value = self.max.0;
+        }
+        NvTemp(value)
+    }
+}
+
+/// `_nv059407rm` result for opcode 0x1500: the 24.8 channel value shifted
+/// right by 8 with its sign kept (whole degrees Celsius).
+pub const fn system_reading_celsius(value: NvTemp) -> i32 {
+    value.0 >> 8
+}
+
+/// One sample of a version-0x10 GPU device channel on GP106: register word of
+/// [`sensor_register`] in, whole degrees out. `Err(0x40)` is "not ready yet";
+/// 580 polls again until its timeout, a periodic caller samples again later.
+pub const fn gpu_channel_celsius(provider: u8, raw: u32) -> Result<i32, NvStatus> {
+    let channel = match Channel::device_default(provider) {
+        Ok(channel) => channel,
+        Err(status) => return Err(status),
+    };
+    match decode_sensor(raw) {
+        Ok(reading) => Ok(system_reading_celsius(channel.apply(reading))),
+        Err(status) => Err(status),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(status: u32, celsius_9_5: i32) -> u32 {
+        (status << 29) | (((celsius_9_5 as u32) & 0x3fff) << 3)
+    }
+
+    #[test]
+    fn sensor_registers_and_bounds() {
+        assert_eq!(sensor_register(0), Ok(0x20460));
+        assert_eq!(sensor_register(3), Ok(0x2046c));
+        assert_eq!(sensor_register(4), Err(NvStatus(0x1f)));
+    }
+
+    #[test]
+    fn decode_matches_059302() {
+        // 43.0 C, status 1.
+        assert_eq!(decode_sensor(raw(1, 43 << 5)), Ok(NvTemp(43 << 8)));
+        // Status 2 still decodes (580 only logs it); status 0 is not ready.
+        assert_eq!(decode_sensor(raw(2, 43 << 5)), Ok(NvTemp(43 << 8)));
+        assert_eq!(decode_sensor(raw(0, 43 << 5)), Err(NvStatus(0x40)));
+        // -10.25 C sign-extends from bit 16.
+        assert_eq!(decode_sensor(raw(3, -328)), Ok(NvTemp(-328 << 3)));
+    }
+
+    #[test]
+    fn channel_math_matches_016168() {
+        let ch = Channel::device_default(0).unwrap();
+        assert_eq!(ch.apply(NvTemp(43 << 8)), NvTemp(43 << 8));
+        assert_eq!(ch.apply(NvTemp(200 << 8)), NvTemp(0x8700));
+        assert_eq!(ch.apply(NvTemp(-50 << 8)), NvTemp(-0x2800));
+        // Scale 1.5 with the bit-7 rounding: 0x100 * 1.5 = 0x180 exactly.
+        let half = Channel {
+            scale: 0x180,
+            offset: 0x10,
+            min: NvTemp(i32::MIN),
+            max: NvTemp(i32::MAX),
+        };
+        assert_eq!(half.apply(NvTemp(0x100)), NvTemp(0x190));
+        // t = 0x180 * 0x101 = 0x18180: bit 7 set -> 0x181 + 1, then + 0x10.
+        assert_eq!(half.apply(NvTemp(0x101)), NvTemp(0x192));
+        // Negative t rounds down: t = -0x18180 -> (-0x182) - 1 + 0x10.
+        assert_eq!(half.apply(NvTemp(-0x101)), NvTemp(-0x182 - 1 + 0x10));
+    }
+
+    #[test]
+    fn system_reading_and_end_to_end() {
+        assert_eq!(system_reading_celsius(NvTemp(43 << 8 | 0x80)), 43);
+        assert_eq!(system_reading_celsius(NvTemp(-0x180)), -2);
+        assert_eq!(gpu_channel_celsius(0, raw(1, (43 << 5) | 7)), Ok(43));
+        assert_eq!(gpu_channel_celsius(0, raw(0, 43 << 5)), Err(NvStatus(0x40)));
+        assert_eq!(gpu_channel_celsius(4, raw(1, 43 << 5)), Err(NvStatus(0x1f)));
+        // Provider 0 clamps at 135 C, the others at 255.97 C.
+        assert_eq!(gpu_channel_celsius(0, raw(1, 0x1fff)), Ok(135));
+        assert_eq!(gpu_channel_celsius(1, raw(1, 0x1fff)), Ok(255));
+    }
+}

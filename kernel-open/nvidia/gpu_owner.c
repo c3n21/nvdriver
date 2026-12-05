@@ -99,6 +99,10 @@ static bool gp106_pmu = false;
 module_param(gp106_pmu, bool, 0400);
 MODULE_PARM_DESC(gp106_pmu, "Boot NVIDIA's signed PMU on GP106 for communication and telemetry only; never changes clocks or voltage (default: 0)");
 bool nv_rs_gp106_pmu(void) { return gp106_pmu; }
+static bool gp106_vbios_prom = false;
+module_param(gp106_vbios_prom, bool, 0400);
+MODULE_PARM_DESC(gp106_vbios_prom, "Lab: on GP106 read the full VBIOS through the BAR0 PROM window (reads only) and expose it as /proc/driver/nvidia/gpus/<bdf>/vbios (default: 0)");
+bool nv_rs_gp106_vbios_prom(void) { return gp106_vbios_prom; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");

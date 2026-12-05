@@ -2740,6 +2740,11 @@ fn boot_maxwell_pascal_pre_gsp_inner(
     // Opt-in only (pascal_link_train, default 0); a no-op otherwise.
     #[cfg(not(nv_rs_edu_guest))]
     pascal_xp_link_at_load(lease, profile)?;
+    // Lab-only, read-only full PROM image (gp106_vbios_prom, default off).
+    #[cfg(not(nv_rs_edu_guest))]
+    if profile.id == nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106 {
+        crate::gp106_vbios::capture(lease);
+    }
     #[cfg(not(nv_rs_edu_guest))]
     if runtime && matches!(profile.id, nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp102 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp104 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp107)
         && try_gp107_signed_runtime(lease, profile)?

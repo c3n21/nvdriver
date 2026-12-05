@@ -53,6 +53,7 @@
 #include "ioctl_policy.h"
 #include "pci_adapter.h"
 #include "registry_adapter.h"
+#include "rom_buffer.h"
 #include "rmapi_node.h"
 #include "uvm_node.h"
 #ifdef CONFIG_PROC_FS
@@ -1580,6 +1581,25 @@ static ssize_t nv_rs_proc_gpu_prio_write(struct file *file, const char __user *u
 
     return -EINVAL;
 }
+
+/* Lab-only (gp106_vbios_prom): the GPU's read-only PROM image copy, if any. */
+static ssize_t nv_rs_proc_gpu_vbios_read(struct file *file, char __user *buf, size_t count,
+                                         loff_t *pos)
+{
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 17, 0)
+    struct nv_rs_rmapi_gpu_node *node = pde_data(file_inode(file));
+#else
+    struct nv_rs_rmapi_gpu_node *node = PDE_DATA(file_inode(file));
+#endif
+    if (!node)
+        return -ENODEV;
+    return nv_rs_rom_lab_read(node->gpu_id, buf, count, pos);
+}
+
+static const struct proc_ops nv_rs_proc_gpu_vbios_ops = {
+    .proc_read  = nv_rs_proc_gpu_vbios_read,
+    .proc_lseek = default_llseek,
+};
 
 static const struct proc_ops nv_rs_proc_gpu_prio_ops = {
     .proc_open    = nv_rs_proc_gpu_prio_open,
@@ -4456,6 +4476,9 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
                                     nv_rs_proc_gpu_power_show, node);
             proc_create_single_data("registry", 0444, node->proc_dir,
                                     nv_rs_proc_gpu_registry_show, node);
+            if (nv_rs_gp106_vbios_prom())
+                proc_create_data("vbios", 0400, node->proc_dir,
+                                 &nv_rs_proc_gpu_vbios_ops, node);
         }
     }
     /* Stock creates capabilities/gpu<minor>/mig for every GPU; the gi/ci files appear only
@@ -4949,6 +4972,7 @@ void nv_rs_rmapi_node_exit(void)
         }
     }
     nv_rs_proc_exit();
+    nv_rs_rom_lab_release_all();
     if (nv_rs_compat_gpu_registered) {
         cdev_del(&nv_rs_compat_gpu_cdev);
         unregister_chrdev_region(MKDEV(NV_RS_COMPAT_MAJOR, 0), NV_RS_RMAPI_MAX_GPUS);

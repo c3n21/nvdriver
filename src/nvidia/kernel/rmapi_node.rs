@@ -1939,17 +1939,38 @@ pub(crate) unsafe fn update_live_telemetry(
             let _ = nv_rs_pci_read32(pci, off, &mut v);
             v
         };
-        let raw_temp = rd(0x2_0400);
-        if (raw_temp >> 20) != 0xbad && raw_temp != u32::MAX {
-            let c = (raw_temp & 0x1ff) as i32;
-            if (1..=125).contains(&c) {
-                f.temp_celsius = c;
+        let boot = nv_rs_core::gpu::chip_arch::BootId::decode(f.boot0, 0);
+        // GP106 with a provider from its PROM image (gp106_vbios_prom=1): the
+        // 580 THERM channel path (_nv016168rm -> _nv059099rm -> _nv059302rm),
+        // read-only. Without it GP106 keeps the 0x20400 read below, which is
+        // not a register 580's chip-HAL-0x20 THERM reads.
+        let gp106_provider = if boot.boot0_arch == 0x130 && boot.boot0_impl == 0x6 {
+            crate::gp106_vbios::therm_provider(gpu_id)
+        } else {
+            None
+        };
+        if let Some(provider) = gp106_provider {
+            use nv_rs_core::gpu::gp106_therm;
+            f.temp_celsius = gp106_therm::sensor_register(provider)
+                .ok()
+                .map(|reg| rd(u64::from(reg)))
+                .filter(|&raw| (raw >> 20) != 0xbad && raw != u32::MAX)
+                .and_then(|raw| gp106_therm::gpu_channel_celsius(provider, raw).ok())
+                .filter(|c| (1..=125).contains(c))
+                .unwrap_or(0);
+        } else {
+            let raw_temp = rd(0x2_0400);
+            if (raw_temp >> 20) != 0xbad && raw_temp != u32::MAX {
+                let c = (raw_temp & 0x1ff) as i32;
+                if (1..=125).contains(&c) {
+                    f.temp_celsius = c;
+                } else {
+                    // Fail-safe (#141): clear stale temperature when sensor reading is out of range.
+                    f.temp_celsius = 0;
+                }
             } else {
-                // Fail-safe (#141): clear stale temperature when sensor reading is out of range.
                 f.temp_celsius = 0;
             }
-        } else {
-            f.temp_celsius = 0;
         }
         let read_nafll_khz = |reg: u64| -> Option<u32> {
             let v = rd(reg);

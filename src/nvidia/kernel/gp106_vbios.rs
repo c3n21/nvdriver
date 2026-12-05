@@ -1,0 +1,142 @@
+//! Lab-only, read-only GP106 VBIOS acquisition through the BAR0 PROM window
+//! (module parameter `gp106_vbios_prom`, default off).
+//!
+//! The image is copied with `nv_rs_core::gpu::gp106_vbios::acquire` (580's
+//! `_nv059933rm` source-3 branch, BAR0 reads only), handed to the C shim,
+//! which keeps a private copy readable as
+//! `/proc/driver/nvidia/gpus/<bdf>/vbios` (mode 0400), and parsed for the
+//! thermal channel provider 580 uses for the GPU temperature. The image is
+//! never used as the driver's VBIOS source and no register is written.
+use crate::gpu::GpuLease;
+use core::ffi::c_void;
+use core::sync::atomic::{AtomicU32, Ordering};
+use nv_rs_core::gpu::{gp106_therm, gp106_vbios, gp107_clock_thermal::ClockThermal, rom::PromSelection};
+use nv_rs_core::gpu::RuntimeVariant;
+
+unsafe extern "C" {
+    fn nv_rs_gp106_vbios_prom() -> bool;
+    fn nv_rs_rom_buffer_alloc(bytes: usize) -> *mut c_void;
+    fn nv_rs_rom_buffer_free(buffer: *mut c_void);
+    fn nv_rs_rom_lab_publish(gpu_id: u32, bytes: *const c_void, len: usize) -> i32;
+    fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+    fn nv_rs_bringup_note(pci: *mut c_void, code: u32, value: u32);
+}
+
+/// dmesg "bringup note" codes of this step.
+const NOTE_RESULT: u32 = 0x4c47_01e0; // 0 = published, else negative errno / error class
+const NOTE_BYTES: u32 = 0x4c47_01e1;
+const NOTE_BASE: u32 = 0x4c47_01e2;
+const NOTE_IMAGES: u32 = 0x4c47_01e3; // count << 24 | code types of images 2,1,0
+const NOTE_VALIDATION: u32 = 0x4c47_01e4; // 1 = first PCIR matches the GPU PCI id
+const NOTE_EXPANSION: u32 = 0x4c47_01e5; // OBJVBIOS+124c
+const NOTE_BASE_IMAGE: u32 = 0x4c47_01e6; // OBJVBIOS+1250
+const NOTE_PROVIDER: u32 = 0x4c47_01e7; // GPU channel provider, or 0xffffffff
+const NOTE_TSENSE: u32 = 0x4c47_01e8; // +i: raw 0x20460 + 4i, i = 0..3
+
+/// (gpu_id, provider + 1) pairs; 0 = free slot. Written once per GPU at first
+/// open, read by the telemetry tick.
+static PROVIDERS: [(AtomicU32, AtomicU32); 8] = [const { (AtomicU32::new(0), AtomicU32::new(0)) }; 8];
+
+/// The GPU-channel provider recorded for `gpu_id` from its PROM image.
+pub(crate) fn therm_provider(gpu_id: u32) -> Option<u8> {
+    PROVIDERS.iter().find_map(|(id, value)| {
+        let value = value.load(Ordering::Acquire);
+        (value != 0 && id.load(Ordering::Acquire) == gpu_id).then(|| (value - 1) as u8)
+    })
+}
+
+fn record_provider(gpu_id: u32, provider: u8) {
+    for (id, value) in PROVIDERS.iter() {
+        let current = id.load(Ordering::Acquire);
+        if current == gpu_id
+            || (value.load(Ordering::Acquire) == 0
+                && id.compare_exchange(0, gpu_id, Ordering::AcqRel, Ordering::Acquire).is_ok())
+        {
+            value.store(u32::from(provider) + 1, Ordering::Release);
+            return;
+        }
+    }
+}
+
+struct Buffer(*mut u8, usize);
+impl Drop for Buffer {
+    fn drop(&mut self) {
+        unsafe { nv_rs_rom_buffer_free(self.0.cast()) }
+    }
+}
+
+/// Runs only on GP106 with `gp106_vbios_prom=1`; every failure is a note,
+/// never an error for the bring-up that follows.
+#[inline(never)]
+pub(crate) fn capture(lease: &GpuLease) {
+    if !unsafe { nv_rs_gp106_vbios_prom() } {
+        return;
+    }
+    let pci = lease.pci_token();
+    let result = capture_inner(lease, pci);
+    unsafe { nv_rs_bringup_note(pci, NOTE_RESULT, result.err().unwrap_or(0) as u32) };
+}
+
+fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
+    let (architecture, implementation) = lease.identity()?;
+    let selection = PromSelection::select(architecture, implementation, RuntimeVariant::PfMonolithic)
+        .map_err(|_| -95)?;
+    let capacity = selection.max_bytes();
+    let raw = unsafe { nv_rs_rom_buffer_alloc(capacity) }.cast::<u8>();
+    if raw.is_null() {
+        return Err(-12);
+    }
+    let buffer = Buffer(raw, capacity);
+    let data = unsafe { core::slice::from_raw_parts_mut(buffer.0, buffer.1) };
+    let (acquired, tsense) = {
+        let mut guard = unsafe { lease.lock_register_io()? };
+        // GPU+0xcec: PCI device/vendor from the BAR0 config mirror (_nv030601rm).
+        let packed_pci = guard.read(0x8_8000)?;
+        let acquired = gp106_vbios::acquire(selection, &mut guard, data, packed_pci).map_err(|e| match e {
+            gp106_vbios::Error::Prom(_) => -5,
+            gp106_vbios::Error::Length(_) => -27,
+            gp106_vbios::Error::NoImage => -61,
+            gp106_vbios::Error::Buffer => -12,
+            gp106_vbios::Error::Validation(_) => -74,
+        })?;
+        let mut tsense = [0u32; gp106_therm::PROVIDERS as usize];
+        for (provider, word) in tsense.iter_mut().enumerate() {
+            *word = guard.read(gp106_therm::TSENSE_BASE + 4 * provider as u32)?;
+        }
+        (acquired, tsense)
+    };
+    let [t0, t1, t2, _] = acquired.code_types;
+    let images = u32::from_le_bytes([t0, t1, t2, acquired.images]);
+    unsafe {
+        nv_rs_bringup_note(pci, NOTE_BYTES, acquired.bytes as u32);
+        nv_rs_bringup_note(pci, NOTE_BASE, acquired.base);
+        nv_rs_bringup_note(pci, NOTE_IMAGES, images);
+        nv_rs_bringup_note(pci, NOTE_VALIDATION, u32::from(acquired.pci_match));
+        nv_rs_bringup_note(pci, NOTE_EXPANSION, acquired.pointers.0);
+        nv_rs_bringup_note(pci, NOTE_BASE_IMAGE, acquired.pointers.1);
+        for (index, word) in tsense.iter().enumerate() {
+            nv_rs_bringup_note(pci, NOTE_TSENSE + index as u32, *word);
+        }
+    }
+    let image = &data[..acquired.bytes];
+    let gpu_id = unsafe { nv_rs_pci_gpu_id(pci) };
+    // Only a checksummed image list (walk succeeded) whose first PCIR names
+    // this GPU feeds the temperature path. 580's full PROM validator
+    // (`gp106_vbios::validate`) runs on the dumped image in the host test; it
+    // is not run here because its 0x58-byte diagnostics copy needs memcpy.
+    let provider = (acquired.images != 0 && acquired.pci_match)
+        .then(|| ClockThermal::from_rom_translated(image, acquired.pointers).ok())
+        .flatten()
+        .and_then(|thermal| thermal.priority_provider(gp106_therm::GPU_CHANNEL_TYPE))
+        .filter(|&p| p < gp106_therm::PROVIDERS);
+    unsafe { nv_rs_bringup_note(pci, NOTE_PROVIDER, provider.map_or(u32::MAX, u32::from)) };
+    if let Some(provider) = provider {
+        record_provider(gpu_id, provider);
+    }
+    // The lab copy is published whatever the validation said: it is data for
+    // analysis, not a VBIOS source.
+    match unsafe { nv_rs_rom_lab_publish(gpu_id, image.as_ptr().cast(), image.len()) } {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}

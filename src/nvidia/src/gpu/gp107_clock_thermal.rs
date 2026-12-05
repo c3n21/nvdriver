@@ -22,15 +22,32 @@ const SCALE_ONE: u16 = 1 << 8;
 pub struct ClockThermal<'a> {
     devices: &'a [[u8; VBIOS_DEVICE_BYTES]],
     channels: &'a [[u8; VBIOS_CHANNEL_BYTES]],
+    /// Channel header bytes 4..9: the channel index per channel type that
+    /// 580 keeps at Therm+0x7190 +0x880 (`_nv059422rm` reads type 0..=4).
+    priority: [u8; 5],
 }
 
 fn invalid() -> NvStatus {
     NvStatus::INVALID_ARGUMENT
 }
 
-fn thermal_table<'a>(rom: &'a [u8], token: &[u8], pointer: usize) -> Result<&'a [u8], NvStatus> {
+/// A Perf-token table pointer as 580's VBIOS table getters return it
+/// (`_nv060093rm` for the thermal channel table, `_nv059988rm` and the other
+/// OBJVBIOS pointer getters): a pointer above OBJVBIOS+1250 (length of the
+/// first code-type-0 image) is moved by OBJVBIOS+124c (the expansion image
+/// offset less that length). `(0, 0)` leaves every pointer unchanged.
+fn thermal_table<'a>(
+    rom: &'a [u8],
+    token: &[u8],
+    pointer: usize,
+    (expansion_124c, base_1250): (u32, u32),
+) -> Result<&'a [u8], NvStatus> {
     let p = token.get(pointer..pointer + 4).ok_or_else(invalid)?;
-    let offset = u32::from_le_bytes([p[0], p[1], p[2], p[3]]) as usize;
+    let mut offset = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+    if offset > base_1250 {
+        offset = offset.wrapping_add(expansion_124c);
+    }
+    let offset = offset as usize;
     rom.get(offset..)
         .filter(|_| offset != 0)
         .ok_or_else(invalid)
@@ -55,6 +72,13 @@ fn initialize(out: &mut [u8], kind: u8, class: u8, slots: u8) {
 
 impl<'a> ClockThermal<'a> {
     pub fn from_rom(rom: &'a [u8]) -> Result<Self, NvStatus> {
+        Self::from_rom_translated(rom, (0, 0))
+    }
+
+    /// [`Self::from_rom`] for an image whose tables sit in an expansion image
+    /// (a PROM image of a desktop board): `pointers` is
+    /// (OBJVBIOS+124c, OBJVBIOS+1250) from `gr_level::vbios_expansion`.
+    pub fn from_rom_translated(rom: &'a [u8], pointers: (u32, u32)) -> Result<Self, NvStatus> {
         let bit = rom_bit::locate(rom, 0).map_err(|_| invalid())?;
         if bit.status != NvStatus::OK {
             return Err(bit.status);
@@ -66,8 +90,8 @@ impl<'a> ClockThermal<'a> {
         let token = rom
             .get(start..start.saturating_add(usize::from(token.data_size)))
             .ok_or_else(invalid)?;
-        let device_table = thermal_table(rom, token, DEVICE_POINTER)?;
-        let channel_table = thermal_table(rom, token, CHANNEL_POINTER)?;
+        let device_table = thermal_table(rom, token, DEVICE_POINTER, pointers)?;
+        let channel_table = thermal_table(rom, token, CHANNEL_POINTER, pointers)?;
         let &[0x10, 4, 3, device_count, ..] = device_table else {
             return Err(NvStatus::NOT_SUPPORTED);
         };
@@ -106,7 +130,24 @@ impl<'a> ClockThermal<'a> {
                 return Err(NvStatus::NOT_SUPPORTED);
             }
         }
-        Ok(Self { devices, channels })
+        let &[a, b, c, d, e] = channel_table.get(4..9).ok_or_else(invalid)? else {
+            return Err(invalid());
+        };
+        let priority = [a, b, c, d, e];
+        Ok(Self {
+            devices,
+            channels,
+            priority,
+        })
+    }
+
+    /// The GPU-device provider of the channel that 580 selects for channel
+    /// type `kind` (`_nv059422rm`: header byte `4 + kind`, kind <= 4). `None`
+    /// when the header names no enabled device channel.
+    pub fn priority_provider(&self, kind: usize) -> Option<u8> {
+        let index = usize::from(*self.priority.get(kind)?);
+        let row = self.channels.get(index)?;
+        (row[0] == DEVICE_CHANNEL && row[1] == 0).then_some(row[2])
     }
 
     pub fn serialize_devices(&self, out: &mut [u8]) -> Result<(), NvStatus> {
