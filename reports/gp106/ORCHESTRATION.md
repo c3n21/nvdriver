@@ -11,8 +11,8 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2F WPR teardown at unload; dispatch ctx_81e05dd9425a) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M7A memory-clock REA, dispatch ctx_098690a6cc91) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M9A display REA; dispatch ctx_1813d6d3c25c) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M2G heap layout; dispatch ctx_8931e0d816d3) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -33,6 +33,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
 | 12-05 | T-M5B2 PMGR constructors + rich status | pi | REA | stopped at the gate again; reproduced stock a612 masks and a613 channel records under Unicorn (e872270e) | low |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
+| 12-05 | T-M2F WPR teardown fix | antigravity (no-long-commands) | REA + impl | works on hardware first try (rmmod rc 0, both paths) | low: validated clean first pass |
+| 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
 | 12-05 | T-M5B3 PMGR load parity REA | pi | REA | gate not met (3rd round); a613 fully replayed; evidence merged; task parked | low |
 | 12-05 | T-M2E rmmod root cause + #513 review | antigravity | analysis | done, correct (orchestrator confirmed 4c47003f/4c4701bf in 3 runs) | low |
 | 12-05 | T-M2D clock reporting + CUDA-path diffs | antigravity (no-long-commands) + orchestrator | REA + impl | merged 48d26906; on hardware mem clock = stock, core 1708.5 (VP boost), cuda_basic divergences 14 -> 8 | medium: test helpers/sizes and 1 type error fixed by the orchestrator; kernel build and gate passed first time |
@@ -62,7 +64,15 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 
 | T-M2E | DONE: 0x20801702 = CUDA wait loop (timing); rmmod 'in use' = deliberate fail-safe, because the WPR is not torn down at unload (4c47003f=1 in every run); PR #513 rejected with reasons (m2e-rea.md, merged 9790d47d) | antigravity | — | done |
-| T-M2F | GP106 WPR teardown at unload: REA of 580's ACR unload, fix nvdriver's unload_protection path | antigravity | ctx_81e05dd9425a, worktree gp106-m2e | dispatched 22:45 |
+| T-M2F | DONE: WPR teardown at unload fixed (SEC2 kept enabled during ucode_unload; check WPR inactive). rmmod works after CUDA on both paths [HW-own] (merged 8660934a) | antigravity | — | done |
+| T-M7A | PARTIAL (evidence merged c1d68f89): stock SEQ path verified; board-instantiated up/down scripts, strap/P0 inputs, timing/MRS/training, interlocks and rollback unresolved offline. Like T-M5B3, needs runtime evidence from stock | pi | — | parked pending the user's tracing decision |
+| T-M9A | GP106 display path REA (analysis) | antigravity | ctx_1813d6d3c25c, worktree gp106-m9a-display-rea | dispatched 23:00 |
+| T-M2G | GP106 heap layout (analysis + plan; implement only if fully established) | pi | ctx_8931e0d816d3, worktree gp106-m2g-heap | dispatched 23:00 |
+
+## Pending user decision
+
+- Runtime observation of stock 580 in the disposable VFIO guest (in-guest mmiotrace / PMU-traffic capture of the original driver) to close T-M5B3 (PMGR load order) and T-M7A (board MCLK scripts). AGENTS.md requires explicit confirmation for tracing the original driver. Asked 2026-12-05.
+- Monitor on the GTX 1060 for display testing (M9).
 
 ## Queued
 
