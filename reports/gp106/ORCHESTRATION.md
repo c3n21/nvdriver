@@ -12,7 +12,7 @@ Update this file at every checkpoint.
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
 | Antigravity (Hydrogen) | `antigravity` | BUSY (T-M9A display REA; dispatch ctx_1813d6d3c25c) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M2G heap layout; dispatch ctx_8931e0d816d3) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M2H interrupt latency REA; dispatch ctx_0ec8a8ea25c2) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -35,6 +35,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
 | 12-05 | T-M2F WPR teardown fix | antigravity (no-long-commands) | REA + impl | works on hardware first try (rmmod rc 0, both paths) | low: validated clean first pass |
 | 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
+| 12-05 | T-M2G heap layout REA + plan | pi | REA | report only, gate correctly not met; Unicorn cases show the split is ambiguous offline | low |
 | 12-05 | T-M5B3 PMGR load parity REA | pi | REA | gate not met (3rd round); a613 fully replayed; evidence merged; task parked | low |
 | 12-05 | T-M2E rmmod root cause + #513 review | antigravity | analysis | done, correct (orchestrator confirmed 4c47003f/4c4701bf in 3 runs) | low |
 | 12-05 | T-M2D clock reporting + CUDA-path diffs | antigravity (no-long-commands) + orchestrator | REA + impl | merged 48d26906; on hardware mem clock = stock, core 1708.5 (VP boost), cuda_basic divergences 14 -> 8 | medium: test helpers/sizes and 1 type error fixed by the orchestrator; kernel build and gate passed first time |
@@ -67,7 +68,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M2F | DONE: WPR teardown at unload fixed (SEC2 kept enabled during ucode_unload; check WPR inactive). rmmod works after CUDA on both paths [HW-own] (merged 8660934a) | antigravity | — | done |
 | T-M7A | PARTIAL (evidence merged c1d68f89): stock SEQ path verified; board-instantiated up/down scripts, strap/P0 inputs, timing/MRS/training, interlocks and rollback unresolved offline. Like T-M5B3, needs runtime evidence from stock | pi | — | parked pending the user's tracing decision |
 | T-M9A | GP106 display path REA (analysis) | antigravity | ctx_1813d6d3c25c, worktree gp106-m9a-display-rea | dispatched 23:00 |
-| T-M2G | GP106 heap layout (analysis + plan; implement only if fully established) | pi | ctx_8931e0d816d3, worktree gp106-m2g-heap | dispatched 23:00 |
+| T-M2G | DONE (report only, merged 8efea895): stock user heap end 0x17b1d0000 on the contiguous branch; internal/reserved split not unique offline (two synthetic Unicorn cases); our signed shadow at 0x178000000 sits inside stock's user heap, so only a single ownership map can fix it. Implementation blocked on board inputs (the m2g lab checklist: mostly visible in the stock mmiotrace) and a capacity proof for dynamic VRAM | pi | — | done |
+| T-M2H | Interrupt latency REA: the 8 extra 0x20801702 (non-stall/completion delivery vs 580) | pi | ctx_0ec8a8ea25c2, worktree gp106-m2h-irq | dispatched |
 
 ## Pending user decision
 
@@ -77,7 +79,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 ## Queued
 
 - T-M7A: DISPATCHED to pi 2026-12-05 (ctx_098690a6cc91, worktree gp106-m7a-mclk-rea). Was: REA of 580's GP106 GDDR5 memory-clock switch (P8 -> P0, 405 -> 4004 MHz): the RM-built PMU SEQ scripts (_nv020145rm, _nv020830rm, _nv012781rm, _nv056272rm, _nv056274rm -> SEQ unit 0x02 at super-surface 0x206f60, per m6a-clock-rea.md §3), VBIOS memory clock/timing tables (P+0x04/P+0x08, M token), GDDR5 training. Analysis and plan first, as T-M6A was. Memory bandwidth is 11 % of stock, the largest remaining performance gap.
-- Interrupt latency: the CUDA wait loop at first-channel completion (m2e-0x20801702.md).
+- Interrupt latency: DISPATCHED as T-M2H.
 
 ## Next actionable steps (after the active tasks)
 
