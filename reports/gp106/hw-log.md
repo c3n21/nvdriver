@@ -126,3 +126,10 @@ Each entry is written before the run and completed after it.
   failed (01b6=0x40) -> StartError::Stop -> no FECS/golden, no device (nvidia-smi "No devices were found", CUDA 100).
   Safety finding: something (voltage pre-raise and/or a partial clock change) was applied and not restored before Stop; inside
   the lab the VFIO bus reset clears it. Sent back: per-step notes + full baseline restore in reverse order on failure.
+
+## 2026-12-05T15:02:36+01:00 — core-clock boost, attempt 2 (c60e0c60: minimum_uv fix, per-step notes 01f6..01fe, baseline restore 01ff)
+- Same params as attempt 1. Expect 01f3=1 (guard armed), clocks at the 1506 MHz core target, CUDA verified, higher fp32.
+- **Outcome [HW-own] (20261205-150245):** host clean. Boost failed closed again, now localized: 01f8=0x40 (read_fll_requests),
+  01b5=-5 (original error now logged first), 01ff=0 (baseline restore SUCCEEDED, so the safety gap is closed), 01b6=0x40
+  (verify_clock_state fails even after a successful restore, so its GP107 register expectations are likely wrong for GP106).
+  Sent back: REA of 580's GP106 NAFLL read path (FLL ids 0/2/3/4).
