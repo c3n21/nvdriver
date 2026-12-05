@@ -157,3 +157,33 @@ AGENTS.md §1.4 requires 36/36 before any hardware run. Closing the gap needs:
 1. One `sudo` step for the initramfs, or a rootless change to the tool.
 2. The 580.178.04 package extracted locally, which supplies both the oracle binary and the PMU firmware source.
 3. The two reference source trees.
+
+## Trace analysis
+
+Run from the checkout with Python 3; all inputs are offline files. Keep the
+GP106 guest `lspci.txt` beside each `mmiotrace.txt`, or pass `--lspci`
+(`--lspci-b` for the second file in `diff`). Without it the tool requires a
+unique 16 MiB MAP base and leaves non-BAR0 addresses unattributed.
+
+```sh
+python3 tools/gp106/mmiotrace_analyze.py phases results/mmiotrace.txt
+python3 tools/gp106/mmiotrace_analyze.py pmu results/mmiotrace.txt
+python3 tools/gp106/mmiotrace_analyze.py regs results/mmiotrace.txt --range 610000-610fff --phase modeset
+python3 tools/gp106/mmiotrace_analyze.py checklist results/mmiotrace.txt
+python3 tools/gp106/mmiotrace_analyze.py diff stock/mmiotrace.txt rust/mmiotrace.txt --range 132000-1373ff
+```
+
+Ranges are inclusive hexadecimal BAR0 offsets. `regs` compresses consecutive
+identical reads in the selected stream (`xN`); `diff` compares ordered writes
+by offset, width and value, not guest address or timestamp. `checklist` cites the
+reports and retains write order and read value changes; use `regs` for the full
+selected sequence and poll counts.
+
+`pmu` reports little-endian DMEM transfers and queue cursor accesses, labeling a
+packet only when a fully observed direct-DMEM frame matches the cursor advance.
+Framebuffer-queue slot indices are not DMEM pointers; the analyzer does not
+attribute framebuffer surface traffic to specific queues, recover unseen DMA,
+or infer the base of a wrapped direct ring. Similarly, a host MMIO log alone
+cannot prove PMU-executed SEQ writes, scanout backing, or userspace wait state.
+Check stderr for kernel `Lost … events` markers; `not seen` is not proof that
+stock did not access a register or execute an operation.
