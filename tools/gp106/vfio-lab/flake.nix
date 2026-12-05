@@ -50,8 +50,7 @@
           boot.kernelPackages = pkgs.linuxPackages_zen;
           boot.blacklistedKernelModules = [ "nouveau" "nvidiafb" ];
           boot.extraModulePackages = lib.optional (arm == "stock") stock.mod;
-          boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ]
-            ++ lib.optional (arm == "rust") "firmware_class.path=/labfw";
+          boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ];
           networking.hostName = "gp106-lab";
           networking.firewall.enable = false;
           documentation.enable = false;

@@ -78,3 +78,16 @@ Each entry is written before the run and completed after it.
   H2D/D2H pinned 9.81/9.00 GB/s (stock 6.10/8.03; nvdriver at Gen1 3.11/3.13). CUDA verified.
   Caveat: the link now stays at Gen3 when idle; stock drops to Gen1 via Perf P-state gen switching (needs M4-M6).
   [hyp] stock's lower H2D reflects its gen ramp during the timed copy; not measured.
+
+## 2026-12-05T08:59:15+01:00 — first signed-PMU boot on GP106 (gp106_pmu=1, 02c281b4)
+- Packs: gp106-pmu.fw e08acb26…, gp106-acr.fw 23baa97d… (from the 580 package), via firmware_class.path=/labfw.
+- Expect notes 4c4701d1=1, 4c4700d1 PMU INIT, 4c470185=0 / 4c470186=0, 4c470189/018a=0; golden + CUDA as before; clocks unchanged.
+- Risk: HS ACR may reject the WPR (DPU display-IP index assumed 7) -> fallback note 4c4701d0 or a fatal SEC2 error; PMU INIT
+  timeout. Guest-only; no clock/voltage path exists in this mode.
+- Runs 20261205-085923 and -090102: packs not found (note 4c4701d0=-2) -> clean fallback to the linux-firmware SEC2 path,
+  CUDA verified. Cause: NixOS sets firmware_class.path itself, overriding the kernel parameter. Fixed in the lab script
+  (guest builds /run/labfw with nvidia/ + nvidia-rs/ and points firmware_class.path at it).
+- **Outcome [HW-own] run 20261205-090228 (gp106_pmu=1):** clean (taint unchanged, host_after=ok). 580's signed PMU booted on
+  GP106: 4c4701d1=1 (session), 4c4700d1=0x1c24 (PMU INIT), 4c470185=0 (WPR region), 4c470186=0 (SEC2 via PMU),
+  4c470187=0x50, 4c470188=0x7021, 4c470189=0 / 4c47018a=0 (FECS/GPCCS via PMU-managed ACR), golden 4c4700bd.
+  CUDA verified, clocks unchanged (fp32 1508.8 GFLOPS). rmmod still "in use" (#491).

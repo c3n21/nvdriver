@@ -56,6 +56,13 @@ rust)
     # Same load and node layout as tools/vm/run_vfio_guest.py --driver rust.
     export LD_LIBRARY_PATH="$NV_LIB"
     sha256sum /nvdriver/nvidia_rs.ko >"$R/module.sha256"
+    # NixOS owns firmware_class.path; give the loader one directory with linux-firmware's nvidia/
+    # tree and the extracted nvidia-rs/ packs side by side.
+    sysfw=$(cat /sys/module/firmware_class/parameters/path)
+    mkdir -p /run/labfw && ln -sfn "$sysfw/nvidia" /run/labfw/nvidia
+    [ -d /labfw/nvidia-rs ] && ln -sfn /labfw/nvidia-rs /run/labfw/nvidia-rs
+    printf '%s' /run/labfw >/sys/module/firmware_class/parameters/path
+    { findmnt -t virtiofs; cat /sys/module/firmware_class/parameters/path; ls -lL /run/labfw /run/labfw/nvidia-rs/*; } >"$R/firmware-view.txt" 2>&1
     LAB_MODPARAMS=$(cat "$R/modparams" 2>/dev/null)
     log "modparams: $LAB_MODPARAMS"
     run insmod 180 insmod /nvdriver/nvidia_rs.ko pci_target="$BDF" runtime_engines=1 driver_version=580.178.04 $LAB_MODPARAMS
