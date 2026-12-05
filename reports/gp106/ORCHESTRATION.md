@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M6A done 2026-12-05; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M6B1; T-M6A done 2026-12-05; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-M5B, model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -38,6 +38,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | Id | Objective | Worker | Branch / worktree | Status |
 |---|---|---|---|---|
 | T-M5B | Board power: REA of 580's 0x2080a613 power-monitor path to the PMU; monitor-only implementation (no policies), opt-in | pi | Orca run run_a881bda784bc, dispatch ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power (from gp106/dev 69ce9742) | dispatched 2026-12-05 |
+
+| T-M6B1 | GP106 clock/perf VBIOS parsers in nv_rs_core (domains, FLL, VFE, P-state, controllers) as 580 reads them; board-image tests | antigravity | dispatch ctx_f04fc9d8ff37, worktree ~/orca/workspaces/nvdriver/gp106-m6b1-parsers (from gp106/dev a8b784cd); must not touch kernel/PMU files (T-M5B owns them) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
