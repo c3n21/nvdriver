@@ -9110,7 +9110,13 @@ fn gp106_m2j_live_controls() {
     put(&mut bus_default, 4, 0x3);
     put(&mut bus_default, 12, 0x6);
     assert_eq!(
-        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, CMD_BUS_INFO_V2, &mut bus_default),
+        subdevice_ctrl_for_facts(
+            0x1400_00a1,
+            0x1db5,
+            |_| {},
+            CMD_BUS_INFO_V2,
+            &mut bus_default
+        ),
         status::OK.0
     );
     assert_eq!(get(&bus_default, 8), 0x0445_4103);
@@ -9122,54 +9128,117 @@ fn gp106_m2j_live_controls() {
         cpu_tick: u64,
         gpu_tick: u64,
     }
-    impl crate::rmapi::channel::Engine for MockTimerEngine {
-        fn present(&self, _gpu: u32) -> bool {
+    // Every Engine item except the two timer sources behaves like channel::NoEngine.
+    use crate::rmapi::channel::{
+        ContextBuffer, Engine, GrObject, Instance, KernelIds, Phase, RamfcPolicy, CONTEXT_BUFFERS,
+        RUNQUEUES,
+    };
+    use nv_rs_abi::NvStatus;
+    impl Engine for MockTimerEngine {
+        fn present(&self, _: u32) -> bool {
             false
         }
-        fn kernel_ids(&mut self, _gpu: u32) -> crate::rmapi::channel::KernelIds {
-            crate::rmapi::channel::KernelIds {
+        fn kernel_ids(&mut self, _: u32) -> KernelIds {
+            KernelIds {
                 channel_blocks: 0,
                 groups: 0,
                 channels: 0,
             }
         }
-        fn engine_runlist(&mut self, _gpu: u32, _engine: u32) -> Option<u32> {
+        fn engine_runlist(&mut self, _: u32, _: u32) -> Option<u32> {
             None
         }
-        fn ramfc_policy(&mut self, _gpu: u32) -> crate::rmapi::channel::RamfcPolicy {
-            crate::rmapi::channel::RamfcPolicy::default()
+        fn ramfc_policy(&mut self, _: u32) -> RamfcPolicy {
+            RamfcPolicy {
+                flag_3f9: false,
+                engine_mode_84c: None,
+                subdevice: 0,
+            }
         }
-        fn timestamp(&mut self, _gpu: u32) -> [u32; 2] {
+        fn timestamp(&mut self, _: u32) -> [u32; 2] {
             [0, 0]
         }
-        fn dummy_page(&mut self, _gpu: u32) -> Option<u64> {
+        fn dummy_page(&mut self, _: u32) -> Option<u64> {
             None
         }
-        fn method_buffers_alloc(
-            &mut self,
-            _gpu: u32,
-            _group: u32,
-        ) -> Result<[u64; crate::rmapi::channel::RUNQUEUES], NvStatus> {
+        fn method_buffers_alloc(&mut self, _: u32, _: u32) -> Result<[u64; RUNQUEUES], NvStatus> {
             Err(status::NOT_SUPPORTED)
         }
-        fn method_buffers_free(&mut self, _gpu: u32, _group: u32) {}
-        fn alloc_instance(
-            &mut self,
-            _gpu: u32,
-            _aperture: u32,
-        ) -> Result<crate::rmapi::channel::InstanceBlock, NvStatus> {
+        fn method_buffers_free(&mut self, _: u32, _: u32) {}
+        fn instance_alloc(&mut self, _: u32, _: u32) -> Result<Instance, NvStatus> {
             Err(status::NOT_SUPPORTED)
         }
-        fn free_instance(&mut self, _gpu: u32, _block: crate::rmapi::channel::InstanceBlock) {}
-        fn bind_channel(&mut self, _gpu: u32, _ch: &crate::rmapi::channel::ChannelState) -> NvStatus {
+        fn instance_free(&mut self, _: u32, _: u32, _: Instance) {}
+        fn instance_begin(&mut self, _: u32, _: Instance, _: Phase) -> NvStatus {
             status::NOT_SUPPORTED
         }
-        fn unbind_channel(
-            &mut self,
-            _gpu: u32,
-            _ch: &crate::rmapi::channel::ChannelState,
-        ) -> NvStatus {
+        fn instance_end(&mut self, _: u32, _: Instance, _: Phase) {}
+        fn instance_flush(&mut self, _: u32, _: Instance) {}
+        fn instance_write64(&mut self, _: u32, _: Instance, _: u32, _: u64) -> NvStatus {
             status::NOT_SUPPORTED
+        }
+        fn instance_zero(&mut self, _: u32, _: Instance, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_write(&mut self, _: u32, _: Instance, _: &[(u32, u32)]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_modify(&mut self, _: u32, _: Instance, _: u32, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn userd_clear(&mut self, _: u32, _: u64, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn bind(&mut self, _: u32, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn enable(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn disable(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn channel_idle(&mut self, _: u32, _: u32) {}
+        fn unbind(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn channel_status(&mut self, _: u32, _: u32) -> u32 {
+            0
+        }
+        fn bus_flush(&mut self, _: u32) {}
+        fn runlist_flush(&mut self, _: u32) {}
+        fn runlist_begin(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_group(&mut self, _: u32, _: [u32; 4]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_channel(&mut self, _: u32, _: [u32; 4]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_submit(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn timeslice_fields(&mut self, _: u32, _: u64) -> Result<(u8, u8), NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn set_timeslice(&mut self, _: u32, _: Option<u32>, _: u32, _: u64) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn preempt_group(&mut self, _: u32, _: u32, _: bool, _: Option<u32>) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn gr_object_alloc(&mut self, _: u32, _: &GrObject) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn gr_object_free(&mut self, _: u32, _: &GrObject) {}
+        fn gr_context_buffers(
+            &mut self,
+            _: u32,
+            _: u32,
+            _: &mut [ContextBuffer; CONTEXT_BUFFERS],
+        ) -> Result<usize, NvStatus> {
+            Err(status::NOT_SUPPORTED)
         }
         fn cpu_clock(&mut self, source: u8) -> u64 {
             let v = match source {
@@ -9248,11 +9317,23 @@ fn gp106_m2j_live_controls() {
     let mut hv_then_kvm = [[0u8; 12]; 16];
     hv_then_kvm[0] = *b"Microsoft Hv";
     hv_then_kvm[1] = *b"KVMKVMKVM\0\0\0";
-    assert!(detect_passthru_from_cpuid(&hv_then_kvm, 0x1000, 0, false, false));
+    assert!(detect_passthru_from_cpuid(
+        &hv_then_kvm,
+        0x1000,
+        0,
+        false,
+        false
+    ));
     let mut kvm_then_hv = [[0u8; 12]; 16];
     kvm_then_hv[0] = *b"KVMKVMKVM\0\0\0";
     kvm_then_hv[1] = *b"Microsoft Hv";
-    assert!(!detect_passthru_from_cpuid(&kvm_then_hv, 0x1000, 0, false, false));
+    assert!(!detect_passthru_from_cpuid(
+        &kvm_then_hv,
+        0x1000,
+        0,
+        false,
+        false
+    ));
 
     // Xen, VMware, and is_vgx_hyper gate.
     let mut xen_sigs = [[0u8; 12]; 16];

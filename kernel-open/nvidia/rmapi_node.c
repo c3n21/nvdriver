@@ -44,6 +44,12 @@
 #include <asm/processor.h>
 #include <asm/set_memory.h>
 #include <asm/tsc.h>
+/* native_cpuid() moved out of asm/processor.h into asm/cpuid/api.h; include it where it exists. */
+#ifdef __has_include
+#if __has_include(<asm/cpuid/api.h>)
+#include <asm/cpuid/api.h>
+#endif
+#endif
 #endif
 #ifdef CONFIG_COMPAT
 #include <linux/compat.h>
@@ -4422,8 +4428,8 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
         bool has_ms_hv = false;
         gpu.cpuid_hv_valid = 1u;
         for (i = 0; i < 16u; i++) {
-            u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
-            cpuid(0x40000000u + (i << 8), &eax, &ebx, &ecx, &edx);
+            unsigned int eax = 0x40000000u + (i << 8), ebx = 0, ecx = 0, edx = 0;
+            native_cpuid(&eax, &ebx, &ecx, &edx); /* as stock nv.c nv_is_sme_supported() */
             memcpy(&gpu.cpuid_hv_sigs[i][0], &ebx, 4);
             memcpy(&gpu.cpuid_hv_sigs[i][4], &ecx, 4);
             memcpy(&gpu.cpuid_hv_sigs[i][8], &edx, 4);
@@ -4431,10 +4437,11 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
                 has_ms_hv = true;
         }
         if (has_ms_hv) {
-            u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
-            cpuid(0x40000003u, &eax, &ebx, &ecx, &edx);
+            unsigned int eax = 0x40000003u, ebx = 0, ecx = 0, edx = 0;
+            native_cpuid(&eax, &ebx, &ecx, &edx);
             gpu.hv_leaf3_ebx = ebx;
-            cpuid(0x40000004u, &eax, &ebx, &ecx, &edx);
+            eax = 0x40000004u; ebx = 0; ecx = 0; edx = 0;
+            native_cpuid(&eax, &ebx, &ecx, &edx);
             gpu.hv_leaf4_eax = eax;
         }
     }
