@@ -939,11 +939,12 @@ fn bind_pmu_instance(guard: &mut LockedGpuRegisters, instance: u64) -> Result<()
 }
 
 #[inline(never)]
-fn run_falcon_bootloader(
+fn run_falcon_bootloader_any(
     guard: &mut LockedGpuRegisters,
     base: u32,
     boot: u32,
-    expected: u32,
+    expected_a: u32,
+    expected_b: u32,
 ) -> Result<(), i32> {
     let pci = guard.pci_token();
     guard.write(base + 0x040, 0xcafe_beef)?;
@@ -956,11 +957,31 @@ fn run_falcon_bootloader(
             let mailbox = guard.read(base + 0x040)?;
             unsafe { nv_rs_bringup_note(pci, 0x4c47_0032 + u32::from(base == PMU), mailbox) };
             guard.write(base + 0x004, 0x10)?;
-            return if mailbox == expected { Ok(()) } else { Err(-5) };
+            return if mailbox == expected_a || mailbox == expected_b {
+                Ok(())
+            } else {
+                Err(-5)
+            };
         }
         unsafe { nv_rs_os_schedule_tick() };
     }
     Err(-110)
+}
+
+#[inline(never)]
+fn run_falcon_bootloader(
+    guard: &mut LockedGpuRegisters,
+    base: u32,
+    boot: u32,
+    expected: u32,
+) -> Result<(), i32> {
+    run_falcon_bootloader_any(guard, base, boot, expected, expected)
+}
+
+fn wpr_is_active(bounds: &[(u64, u64); 2]) -> bool {
+    bounds
+        .iter()
+        .any(|&(lo, hi)| hi >= lo && (hi != 0 || lo != 0))
 }
 
 fn wpr_bounds(guard: &mut LockedGpuRegisters) -> Result<[(u64, u64); 2], i32> {
@@ -994,7 +1015,7 @@ fn unload_protection(
         reset_falcon(aperture.guard, PMU)?;
         bind_pmu_instance(aperture.guard, instance)?;
         stage_falcon_bootloader(aperture.guard, PMU, unload)?;
-        run_falcon_bootloader(aperture.guard, PMU, unload.boot_address, 0x1d)
+        run_falcon_bootloader_any(aperture.guard, PMU, unload.boot_address, 0, 0x1d)
     })();
     reset_falcon(aperture.guard, PMU).and(status)
 }
@@ -2422,10 +2443,7 @@ impl ActiveAcrCycle {
         }
 
         let before = wpr_bounds(aperture.guard)?;
-        if before
-            .iter()
-            .any(|&(lo, hi)| hi >= lo && (hi != 0 || lo != 0))
-        {
+        if wpr_is_active(&before) {
             return Err(Gp107ClockRunError::Fatal(-16));
         }
         avoid_protected(aperture.guard, shadow, end)?;
@@ -2796,13 +2814,11 @@ fn restore_acr_transaction(
         channel.restore_mmu(aperture.guard)?;
     }
     // Both microcontrollers can reference the staging pages. SEC2 must
-    // finish resetting before those pages can hold the PMU recovery image.
+    // finish resetting before those pages can hold the PMU recovery image,
+    // while keeping SEC2 out of PMC_ENABLE reset until ucode_unload completes
+    // (ucode_unload accesses SEC2 PRI registers 0x087a48/0x087a4c).
     if state.touched_sec2 {
         reset_falcon(aperture.guard, SEC2)?;
-        masked_write(aperture.guard, PMC_ENABLE, sec2_mask, 0)?;
-        if aperture.guard.read(PMC_ENABLE)? & sec2_mask != 0 {
-            return Err(-5);
-        }
     }
     if state.touched_pmu {
         reset_falcon(aperture.guard, PMU)?;
@@ -2810,9 +2826,22 @@ fn restore_acr_transaction(
     if state.started {
         unload_protection(aperture, code, instance, unload, unload_image.bytes())?;
     }
+    if state.touched_sec2 {
+        masked_write(aperture.guard, PMC_ENABLE, sec2_mask, 0)?;
+        if aperture.guard.read(PMC_ENABLE)? & sec2_mask != 0 {
+            return Err(-5);
+        }
+    }
 
     let pci = aperture.guard.pci_token();
-    if wpr_bounds(aperture.guard)? != before {
+    let after = wpr_bounds(aperture.guard)?;
+    unsafe {
+        nv_rs_bringup_note(pci, 0x4c47_0036, (before[0].0 >> 16) as u32);
+        nv_rs_bringup_note(pci, 0x4c47_0037, (before[0].1 >> 16) as u32);
+        nv_rs_bringup_note(pci, 0x4c47_0038, (after[0].0 >> 16) as u32);
+        nv_rs_bringup_note(pci, 0x4c47_0039, (after[0].1 >> 16) as u32);
+    }
+    if wpr_is_active(&after) {
         unsafe { nv_rs_bringup_note(pci, 0x4c47_003f, 1) };
         return Err(-5);
     }
