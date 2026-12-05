@@ -73,6 +73,9 @@ struct nv_rs_rmapi_gpu {
     u16 subsystem_vendor, subsystem;
     u8 revision;
     u32 boot0;
+    u32 pcie_lnkcap;
+    u32 upstream_pcie_lnkcap;
+    u8 passthru;
 };
 struct nv_rs_rmapi_write { u64 address; const u8 *data; size_t length; u8 inline_data[64]; bool use_inline; };
 extern size_t nv_rs_rmapi_state_size(void);
@@ -4382,7 +4385,19 @@ static struct miscdevice nv_rs_rmapi_device = {
  * /dev/nvidia-rs-rmapi-gpu<minor>. Returns the minor number or a negative errno. */
 int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
 {
-    struct nv_rs_rmapi_gpu gpu = {
+    u32 pcie_lnkcap = 0, upstream_pcie_lnkcap = 0;
+    struct pci_dev *upstream = pci_upstream_bridge(pdev);
+    u8 passthru = 0;
+    struct nv_rs_rmapi_gpu gpu;
+    struct nv_rs_rmapi_gpu_node *node;
+    int minor, result;
+    pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, &pcie_lnkcap);
+    if (upstream)
+        pcie_capability_read_dword(upstream, PCI_EXP_LNKCAP, &upstream_pcie_lnkcap);
+#ifdef CONFIG_X86
+    passthru = boot_cpu_has(X86_FEATURE_HYPERVISOR) ? 1u : 0u;
+#endif
+    gpu = (struct nv_rs_rmapi_gpu){
         .domain = pci_domain_nr(pdev->bus), .bus = pdev->bus->number,
         .slot = PCI_SLOT(pdev->devfn), .function = PCI_FUNC(pdev->devfn),
         .vendor = pdev->vendor, .device = pdev->device, .irq = pdev->irq,
@@ -4391,9 +4406,9 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
         .bar2 = pci_resource_start(pdev, 3), .bar2_size = pci_resource_len(pdev, 3),
         .subsystem_vendor = pdev->subsystem_vendor, .subsystem = pdev->subsystem_device,
         .revision = pdev->revision, .boot0 = boot0,
+        .pcie_lnkcap = pcie_lnkcap, .upstream_pcie_lnkcap = upstream_pcie_lnkcap,
+        .passthru = passthru,
     };
-    struct nv_rs_rmapi_gpu_node *node;
-    int minor, result;
     if (!nv_rs_rmapi_state)
         return -ENODEV;
     mutex_lock(&nv_rs_rmapi_lock);

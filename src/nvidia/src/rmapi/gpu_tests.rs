@@ -9044,6 +9044,157 @@ fn gp106_diag_1105_and_perf_utilization_v2_sampling_period() {
     assert_eq!(get(&gv_a097, 0x488), 166_667);
 }
 
+#[test]
+fn gp106_m2j_live_controls() {
+    // 1. 0x20801823 BUS_GET_INFO_V2 (420 bytes): indices 0x3 and 0x6 return live GPU and
+    // upstream-bridge PCI_EXP_LNKCAP when populated; stock VFIO guest recorded 0x454d03 / 0x300604.
+    let mut bus_v2 = [0u8; 420];
+    put(&mut bus_v2, 0, 7);
+    for (slot, idx) in [0x0u32, 0x2, 0x7, 0xf, 0x3, 0x6, 0x2d].iter().enumerate() {
+        put(&mut bus_v2, 4 + 8 * slot, *idx);
+    }
+    assert_eq!(
+        subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |facts| {
+                facts.pcie_lnkcap = Some(0x0045_4d03);
+                facts.upstream_pcie_lnkcap = Some(0x0030_0604);
+            },
+            CMD_BUS_INFO_V2,
+            &mut bus_v2,
+        ),
+        status::OK.0
+    );
+    assert_eq!(get(&bus_v2, 0x28), 0x0045_4d03);
+    assert_eq!(get(&bus_v2, 0x30), 0x0030_0604);
+
+    // Without live PCIe caps populated, GV100 defaults remain intact.
+    let mut bus_default = [0u8; 420];
+    put(&mut bus_default, 0, 2);
+    put(&mut bus_default, 4, 0x3);
+    put(&mut bus_default, 12, 0x6);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, CMD_BUS_INFO_V2, &mut bus_default),
+        status::OK.0
+    );
+    assert_eq!(get(&bus_default, 8), 0x0445_4103);
+    assert_eq!(get(&bus_default, 16), 0x057a_3903);
+
+    // 2. 0x20800406 TIMER_GET_GPU_CPU_TIME_CORRELATION_INFO (264 bytes): source=1, count=5
+    // samples live CPU OSTIME (us) and GPU PTIMER (ns) without floating point.
+    struct MockTimerEngine {
+        cpu_tick: u64,
+        gpu_tick: u64,
+    }
+    impl crate::rmapi::channel::Engine for MockTimerEngine {
+        fn present(&self, _gpu: u32) -> bool {
+            false
+        }
+        fn kernel_ids(&mut self, _gpu: u32) -> crate::rmapi::channel::KernelIds {
+            crate::rmapi::channel::KernelIds {
+                channel_blocks: 0,
+                groups: 0,
+                channels: 0,
+            }
+        }
+        fn engine_runlist(&mut self, _gpu: u32, _engine: u32) -> Option<u32> {
+            None
+        }
+        fn ramfc_policy(&mut self, _gpu: u32) -> crate::rmapi::channel::RamfcPolicy {
+            crate::rmapi::channel::RamfcPolicy::default()
+        }
+        fn timestamp(&mut self, _gpu: u32) -> [u32; 2] {
+            [0, 0]
+        }
+        fn dummy_page(&mut self, _gpu: u32) -> Option<u64> {
+            None
+        }
+        fn method_buffers_alloc(
+            &mut self,
+            _gpu: u32,
+            _group: u32,
+        ) -> Result<[u64; crate::rmapi::channel::RUNQUEUES], NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn method_buffers_free(&mut self, _gpu: u32, _group: u32) {}
+        fn alloc_instance(
+            &mut self,
+            _gpu: u32,
+            _aperture: u32,
+        ) -> Result<crate::rmapi::channel::InstanceBlock, NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn free_instance(&mut self, _gpu: u32, _block: crate::rmapi::channel::InstanceBlock) {}
+        fn bind_channel(&mut self, _gpu: u32, _ch: &crate::rmapi::channel::ChannelState) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn unbind_channel(
+            &mut self,
+            _gpu: u32,
+            _ch: &crate::rmapi::channel::ChannelState,
+        ) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn cpu_clock(&mut self, source: u8) -> u64 {
+            let v = match source {
+                1 => 1_700_000_000_000_000 + self.cpu_tick * 10,
+                2 => 9_000_000 + self.cpu_tick * 100,
+                3 => 5_000_000 + self.cpu_tick * 40,
+                _ => 0,
+            };
+            self.cpu_tick += 1;
+            v
+        }
+        fn ptimer_ns(&mut self, _gpu: u32) -> u64 {
+            let v = 0x10_0000_0000 + self.gpu_tick * 1000;
+            self.gpu_tick += 1;
+            v
+        }
+    }
+
+    let mut eng = MockTimerEngine {
+        cpu_tick: 0,
+        gpu_tick: 0,
+    };
+    let mut tcorr = [0u8; 264];
+    tcorr[0] = 1; // OSTIME (us)
+    tcorr[1] = 5; // count = 5
+    assert_eq!(timer_correlation(&mut eng, 0x100, &mut tcorr), status::OK);
+    for i in 0..5usize {
+        let cpu = u64::from_le_bytes(tcorr[8 + 16 * i..16 + 16 * i].try_into().unwrap());
+        let gpu = u64::from_le_bytes(tcorr[16 + 16 * i..24 + 16 * i].try_into().unwrap());
+        assert_eq!(cpu, 1_700_000_000_000_000 + (i as u64) * 10);
+        assert_eq!(gpu, 0x10_0000_0000 + (i as u64) * 1000);
+    }
+
+    // source=3 (PLATFORM_API) shortest-gap midpoint + PTIMER
+    let mut tcorr3 = [0u8; 264];
+    tcorr3[0] = 3;
+    tcorr3[1] = 1;
+    assert_eq!(timer_correlation(&mut eng, 0x100, &mut tcorr3), status::OK);
+    let cpu3 = u64::from_le_bytes(tcorr3[8..16].try_into().unwrap());
+    let gpu3 = u64::from_le_bytes(tcorr3[16..24].try_into().unwrap());
+    assert_eq!(cpu3, 5_000_000 + 5 * 40 + 20);
+    assert_eq!(gpu3, 0x10_0000_0000 + 5 * 1000);
+
+    // 3. 0x00800289 GPU_GET_VIRTUALIZATION_MODE (8 bytes): 0 on bare metal, 1 under passthru.
+    let sys = SystemProps::new();
+    let mut gprops = GpuProps::new();
+    let mut vmode = [0xffu8; 8];
+    assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
+    assert_eq!(get(&vmode, 0), 0);
+    assert_eq!(vmode[4], 0);
+
+    gprops.passthru = true;
+    assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
+    assert_eq!(get(&vmode, 0), 1);
+
+    gprops.is_virtual = true;
+    assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
+    assert_eq!(get(&vmode, 0), 2);
+}
+
 /// Little-endian dword accessors for control parameter buffers in the tests below.
 fn put(params: &mut [u8], offset: usize, value: u32) {
     params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());

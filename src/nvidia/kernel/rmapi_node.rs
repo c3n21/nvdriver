@@ -2824,6 +2824,12 @@ pub struct RmapiGpu {
     pub revision: u8,
     /// PMC_BOOT_0 as the PCI probe read it.
     pub boot0: u32,
+    /// GPU PCIe Link Capabilities (`PCI_EXP_LNKCAP`, 0 if unavailable).
+    pub pcie_lnkcap: u32,
+    /// Upstream bridge PCIe Link Capabilities (`PCI_EXP_LNKCAP`, 0 if unavailable).
+    pub upstream_pcie_lnkcap: u32,
+    /// Non-zero when running under a hypervisor (`X86_FEATURE_HYPERVISOR`).
+    pub passthru: u8,
 }
 
 /// One buffer the C side writes to user memory after `nv_rs_rmapi_execute`.
@@ -2933,6 +2939,10 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_add(node: *mut Node, gpu: *const RmapiG
                     bar2: gpu.bar2,
                     bar2_size: gpu.bar2_size,
                 });
+                facts.pcie_lnkcap = (gpu.pcie_lnkcap != 0).then_some(gpu.pcie_lnkcap);
+                facts.upstream_pcie_lnkcap =
+                    (gpu.upstream_pcie_lnkcap != 0).then_some(gpu.upstream_pcie_lnkcap);
+                facts.props.passthru = gpu.passthru != 0;
                 facts
             }),
             opens: 0,
