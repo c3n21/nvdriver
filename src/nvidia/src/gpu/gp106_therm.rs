@@ -150,12 +150,10 @@ pub fn verify_policy_identity(rom: &[u8], pci_subsystem: u32) -> Result<(), u32>
     if bit.status != NvStatus::OK {
         return Err(REFUSE_BAD_VBIOS_BIT);
     }
-    let tok =
-        super::rom_bit::find_bit_token(rom, bit.offset, super::rom_bit::BitTokenId::BiosData)
-            .map_err(|_| REFUSE_BAD_VBIOS_BIT)?
-            .ok_or(REFUSE_BAD_VBIOS_BIT)?;
-    let bios =
-        super::rom_bit::parse_bit_bios_data(rom, &tok).map_err(|_| REFUSE_BAD_VBIOS_BIT)?;
+    let tok = super::rom_bit::find_bit_token(rom, bit.offset, super::rom_bit::BitTokenId::BiosData)
+        .map_err(|_| REFUSE_BAD_VBIOS_BIT)?
+        .ok_or(REFUSE_BAD_VBIOS_BIT)?;
+    let bios = super::rom_bit::parse_bit_bios_data(rom, &tok).map_err(|_| REFUSE_BAD_VBIOS_BIT)?;
     if bios.bios_version != POLICY_VBIOS_VERSION || bios.oem_version != POLICY_VBIOS_OEM_VERSION {
         return Err(REFUSE_VBIOS_VERSION_MISMATCH);
     }
