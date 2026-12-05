@@ -455,6 +455,7 @@ pub fn numa_info(memblock_size: u64, bytes: &mut [u8]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rmapi::status;
     use nv_rs_abi::PciInfo;
     pub fn card(bus: u8, minor: u32) -> CardInfo {
         CardInfo {
@@ -540,7 +541,10 @@ mod tests {
         let mut table = GpuTable::new();
         assert_eq!(table.imex_channel_count(), 2048);
         let mut feat = [0u8; 4];
-        assert_eq!(crate::rmapi::client::features(&table, &mut feat), status::OK);
+        assert_eq!(
+            crate::rmapi::client::features(&table, &mut feat),
+            status::OK
+        );
         assert_eq!(u32::from_le_bytes(feat), 0x9);
 
         let gpu = Gpu {

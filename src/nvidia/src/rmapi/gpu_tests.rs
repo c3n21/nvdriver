@@ -8628,6 +8628,19 @@ fn subdevice_ctrl_for_facts(
     cmd: u32,
     buf: &mut [u8],
 ) -> u32 {
+    subdevice_child_ctrl_for_facts(boot0, device_id, set, None, cmd, buf)
+}
+
+/// Like `subdevice_ctrl_for_facts`, but when `child` is set the control goes to an object of that
+/// class allocated under the subdevice (stock nvidia-smi sends 0x208f controls to a 0x208f object).
+fn subdevice_child_ctrl_for_facts(
+    boot0: u32,
+    device_id: u16,
+    set: impl FnOnce(&mut GpuFacts),
+    child: Option<u32>,
+    cmd: u32,
+    buf: &mut [u8],
+) -> u32 {
     let mut gpu = v100(0);
     gpu.card.pci_info.device_id = device_id;
     let mut facts = GpuFacts::new(boot0, (u32::from(device_id) << 16) | 0x10de, 0, 0xa1);
@@ -8650,10 +8663,18 @@ fn subdevice_ctrl_for_facts(
     assert_eq!(rc, 0);
     let (rc, h_sub) = alloc(&mut node, &who, h_dev, CLASS_SUBDEVICE, &[0u8; 4]);
     assert_eq!(rc, 0);
+    let h_target = match child {
+        Some(class) => {
+            let (rc, h) = alloc(&mut node, &who, h_sub, class, &[]);
+            assert_eq!(rc, 0);
+            h
+        }
+        None => h_sub,
+    };
 
     let mut req = [0u8; 0x20];
     req[0..4].copy_from_slice(&h_client.to_le_bytes());
-    req[4..8].copy_from_slice(&h_sub.to_le_bytes());
+    req[4..8].copy_from_slice(&h_target.to_le_bytes());
     req[8..12].copy_from_slice(&cmd.to_le_bytes());
     req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
     req[24..28].copy_from_slice(&(buf.len() as u32).to_le_bytes());
@@ -9009,7 +9030,14 @@ fn gp106_diag_1105_and_perf_utilization_v2_sampling_period() {
     // 0x208f1105 (8 bytes): GP106 returns OK with +0x0 = 2, +0x4 = 0; GV100 stays NOT_SUPPORTED.
     let mut p1105 = [0xffu8; 8];
     assert_eq!(
-        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x208f_1105, &mut p1105),
+        subdevice_child_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |_| {},
+            Some(0x208f),
+            0x208f_1105,
+            &mut p1105
+        ),
         status::OK.0
     );
     assert_eq!(get(&p1105, 0), 2);
@@ -9017,7 +9045,14 @@ fn gp106_diag_1105_and_perf_utilization_v2_sampling_period() {
 
     let mut gv_p1105 = [0u8; 8];
     assert_eq!(
-        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, 0x208f_1105, &mut gv_p1105),
+        subdevice_child_ctrl_for_facts(
+            0x1400_00a1,
+            0x1db5,
+            |_| {},
+            Some(0x208f),
+            0x208f_1105,
+            &mut gv_p1105
+        ),
         status::NOT_SUPPORTED.0
     );
 
