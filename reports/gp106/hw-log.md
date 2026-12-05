@@ -71,3 +71,10 @@ Each entry is written before the run and completed after it.
     inputs unavailable: the GV100 device-software object is not constructed on the Pascal runtime path).
     LnkSta stayed 2.5 GT/s; H2D/D2H 3.11/3.13 GB/s. Follow-up: derive the Pascal inputs (GPU+0x4de4/5, default
     timeout, access validation) by REA instead of borrowing the GV100 object.
+- Rerun with derived Pascal inputs (8f0aa8e8), pascal_link_train=3:
+- **Outcome [HW-own] (20261205-081756):** clean (taint unchanged, host_after=ok, no AER). Notes: 584c0005=1 (Pascal-derived
+  inputs), 584c0001=0x11010040 (before: speed 1), 584c0002=3 (Gen2+Gen3 allowed), 584c0003=0x03000000 (OK),
+  584c0004=0x11030040 (after: speed 3), ~0.4 ms. LnkSta after CUDA: 8 GT/s x16.
+  H2D/D2H pinned 9.81/9.00 GB/s (stock 6.10/8.03; nvdriver at Gen1 3.11/3.13). CUDA verified.
+  Caveat: the link now stays at Gen3 when idle; stock drops to Gen1 via Perf P-state gen switching (needs M4-M6).
+  [hyp] stock's lower H2D reflects its gen ramp during the timed copy; not measured.
