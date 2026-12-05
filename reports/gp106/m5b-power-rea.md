@@ -1,5 +1,9 @@
 # M5B: GP106 board power monitoring, offline REA
 
+Follow-up: [M5B2](m5b2-power-rea.md) reproduces the constructor masks and
+rich status copy-out offline, and corrects the class `0x28` / `0x29` labels
+below. It does not establish a safe monitor-only load sequence.
+
 **Disposition: no runtime implementation.** The compact status RPC is real but
 cannot account for stock's GP106 reply. The stock host load path includes work
 outside monitoring; the minimum monitor-only command sequence and the rich
@@ -103,10 +107,10 @@ or proof that all objects are valid through the nominal 32-slot capacity.
 
 | Class / direction | Constructor | Super-surface offset | Header / entry / transfer (hex) |
 |---|---|---:|---|
-| `0x28` device SET | `_nv051697rm` | `0x203b0` | `30 / 150 / 3240` |
-| `0x28` device copy-out descriptor, non-extended branch | `_nv051697rm` | `0x38690` | `10 / 60 / e20` |
-| `0x28` alternate device copy-out descriptor (PMU `+0x814`) | `_nv051697rm` | `0x52bf70` | `10 / 200 / 4220` |
-| `0x29` channel SET | `_nv053485rm` @ `0x95bc20` | `0x1bcf0` | `a0 / 1e0 / 46c0` |
+| `0x28` monitor topology SET | `_nv051697rm` | `0x203b0` | `30 / 150 / 3240` |
+| `0x28` monitor copy-out descriptor, non-extended branch | `_nv051697rm` | `0x38690` | `10 / 60 / e20` |
+| `0x28` alternate monitor copy-out descriptor (PMU `+0x814`) | `_nv051697rm` | `0x52bf70` | `10 / 200 / 4220` |
+| `0x29` policy SET (out of scope) | `_nv053485rm` @ `0x95bc20` | `0x1bcf0` | `a0 / 1e0 / 46c0` |
 | `0x2a` I²C-device group SET | `_nv060134rm` @ `0x25a5f0` | `0x1b6e0` | `10 / 10 / 210` |
 
 [D] `_nv012207rm` @ `0x941c80` constructs a `0x14`-byte board-object RPC:
