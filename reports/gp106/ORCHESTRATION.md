@@ -11,8 +11,8 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L2 short-name implementation; dispatch ctx_269e976d97a2) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M9B display DCB slice; dispatch ctx_d463a6853861) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M9C display topology producer; dispatch ctx_a246d009aa9d) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| pi (ChatGPT Plus) | `pi` | UNAVAILABLE since 2026-12-06 ~00:00 (Codex usage limit, hit during T-M9B; earlier limit reset ~4 h). Dispatch ctx_d463a6853861 stopped, worktree kept | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -37,6 +37,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
 | 12-05 | T-M2I offline control replies | antigravity (no-long-commands) | REA + impl | 5 replies fixed; 2 test bugs (missing import; control sent to the subdevice instead of a 0x208f object) fixed by the orchestrator | medium |
 | 12-05 | T-M2J live controls | antigravity (no-long-commands) | REA + impl | PCIe + timer correct; passthru approximated first, exact on the 2nd round (Hyper-V condition verified); C did not compile on 7.3 (cpuid), test mock used non-existent Engine methods: fixed by the orchestrator | high: 2 rounds + 2 build fixes |
+| 12-06 | T-M2L2 short-name implementation | antigravity (no-long-commands) | impl | oracle/generator correct; did not compile or pass the gate (5 fixes by the orchestrator, incl. a stack overrun from a by-value Option field) | high |
+| 12-06 | T-M9B display DCB slice | pi (limit) -> antigravity | REA + impl | antigravity continued pi's draft cleanly; built and passed the gate first time | low |
 | 12-05 | T-TRA mmiotrace analyser | pi | tool | done in 1 pass, tests green; asked a scoped design question first | low |
 | 12-05 | T-M2K GR ctx-buffer REA | pi | REA | partial; gate correctly not met; Unicorn reproduction of our value | low |
 | 12-05 | T-M2H interrupt latency REA | pi | REA | done, careful; gate correctly not met offline | low |
@@ -61,7 +63,9 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 - antigravity: strong at REA analysis and producing a large code change in one pass. It twice ended its turn while a long-running build or test was still running (T-M6B1), and it never ran its own new unit tests, so 5 of them were broken: hand-built BIT headers at offset 0, which is the not-found sentinel. For tasks that end in long validation, either tell it to finish validation in the foreground before reporting, or plan to validate in-house.
 - antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4, T-M2I 2, T-M2J 2). It invents trait methods in test mocks: tell it to base mocks on channel::NoEngine. It may present a simplification as derived (T-M2J passthru): spot-check every claimed derivation against the disassembly.
-- pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B).
+- pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B). Asks scoped design/permission questions before starting (answer them: it waits).
+- Handoff after a provider limit works: worker-stop the failed dispatch, then `worker-start --task <task> --retry-of <dispatch> --agent <other> --worktree path:<same worktree>`, then a send telling the new agent to continue the uncommitted work (T-M9B).
+- Unicorn tools find the 580 object through NV_KERNEL_O_BINARY (tools/rmapi_binary_emulator.py) or NV_RS_580_BINARY (tools/gp106 power oracles); validate_all's gp106_oracles step SKIPs on this machine unless NV_RS_580_BINARY is set.
 
 ## Active tasks
 
@@ -77,11 +81,12 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M2I | DONE (merged 624d7b39 + orchestrator test fixes 03b3c5ca): 0x1f0, 0x202, 0x205, 0x208f1105, 0x2080a097 +0x488 now match stock; others blocked or moved to T-M2J/T-M2K (m2i-controls.md) | antigravity | — | done (offline; not yet on hardware) |
 | T-M2J | DONE (merged 59f2081d + orchestrator build fixes e0a1d977): 0x20801823 idx 3/6 live LNKCAP, 0x20800406 live CPU/PTIMER pairs, 0x00800289 via 580's 4-entry CPUID signature table (Xen/VMware/Hyper-V/KVM). Gap: GPU+0x4de7 gate not modelled. Offline only so far | antigravity | — | done |
 | T-M2L | DONE (report, merged 975da305): short name = HMAC-SHA256-authenticated AES-128-ECB lookup in 580 .rodata tables, keyed by a tag+key the PMU firmware writes to the super-surface at UNIT_INIT (+0x10624/+0x10634; nvdriver's Receipt.build). Not derivable offline; chain spot-checked | antigravity | — | done |
-| T-M2L2 | Implement the short-name lookup (generator + Unicorn oracle with synthetic keys + gated wiring, key never logged) | antigravity | ctx_269e976d97a2, worktree gp106-m2l2-short-name-impl | dispatched |
+| T-M2L2 | DONE (merged c90c5ac7 + orchestrator gate fixes 1895491f): generator + Unicorn oracle (synthetic keys) + HMAC-SHA256/AES-128 lookup; keys pass from the PMU session to activation via a per-GPU stash cleared after the runtime callback. Needed: test fixes, clippy, memset/memcpy removal, stack (Option field in Gp107RuntimeResources -> 1096 B). Not yet on hardware | antigravity | — | done (offline) |
 | T-M2H | DONE (report, merged ef08a08f): the 8 polls come from CUDA's scoped stall-service fallback; nvdriver has no GP106 async completion IRQ owner; the stock trace decides | pi | — | done |
 | T-M2K | PARTIAL (report, merged 36178247): 0x20801218 is a sorted descriptor-span estimate incl. shared globals, not per-channel VRAM; stock code reproduces our 0x31f000 from our inputs; stock's GP106 descriptor list unresolved offline (a stock 0x20801219 reply on the same channel would settle it). Low priority: reporting only | pi | — | parked |
 | T-TRA | DONE (merged 4870a593): tools/gp106/mmiotrace_analyze.py (phases, pmu, regs, checklist, diff), 8 tests; PMU decoder labels only fully observed DMEM frames, FBQ payloads not attributed | pi | — | done (not yet run on a real trace) |
-| T-M9B | Display slice offline: verify NV0073 ids, board DCB port map (host tool), DCB-only NV0073 controls for GP106, wiring plan | pi | ctx_d463a6853861, worktree gp106-m9b-dcb | dispatched |
+| T-M9B | DONE (merged 4f819a43): NV0073 0102/0107/0108/0109/0116/0240/0250/0287 handlers and nvkms call sites mapped (4 addresses spot-checked); board DCB = 8 paths / 5 connectors (DVI-D, HDMI-A, 3x DP); PascalEvoDcb query projection + display_dcb_oracle (8 stock cases pass). Started by pi, finished by antigravity after pi's usage limit | pi -> antigravity | — | done (offline) |
+| T-M9C | Display topology producer (DCB -> IDs/objects/connectors) under Unicorn + pure implementation | antigravity | ctx_a246d009aa9d, worktree gp106-m9c-topology | dispatched |
 | T-M2G | DONE (report only, merged 8efea895): stock user heap end 0x17b1d0000 on the contiguous branch; internal/reserved split not unique offline (two synthetic Unicorn cases); our signed shadow at 0x178000000 sits inside stock's user heap, so only a single ownership map can fix it. Implementation blocked on board inputs (the m2g lab checklist: mostly visible in the stock mmiotrace) and a capacity proof for dynamic VRAM | pi | — | done |
 
 ## Pending user decision
