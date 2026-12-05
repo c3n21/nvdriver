@@ -44,3 +44,18 @@ Each entry is written before the run and completed after it.
   Stock: smi_L 40, smi 99, cuda_basic 608 ioctls. nvdriver: 40 / 137 / 625. Golden transcript and diffs in
   `m2-transcript/` (`replay_diff.py` step diff; `tools/ioctl_capture/payload_diff.py` reply-content diff:
   32 of 88 common controls return different content).
+
+## 2026-12-05T01:43:45+01:00 — nvdriver after the M2 identity/GR merge (a938fc19)
+- Purpose: confirm init and verified CUDA still hold with the 580 SM-id programming order, re-capture
+  transcripts to check the fixed controls (name, FB info, SM order, GR caps, CE caps), record lspci after load (M3).
+- Risk: changes GR bring-up register programming (SM ids); guest-only, oops=panic. Via run.sh.
+- Found: first-open attach overwrote the runtime topology (no PPC masks) -> SM order fell back; fixed in 4e57a872, re-run below.
+- **Outcome [HW-own], runs 20261205-014359 (merge) and 20261205-014949 (with 4e57a872):** both clean (taint unchanged,
+  host_after=ok), CUDA baseline verified (fp32 1509 GFLOPS, kernel_copy 16.5 GB/s, result ok; unchanged).
+  - Now equal to stock: name "NVIDIA GeForce GTX 1060 6GB", FB_GET_INFO_V2 bus width 192 / RAM type / FBP count+mask /
+    L2 1.5 MiB / LTC / LTS counts (from the card's own registers), GR_GET_CAPS_V2, CE_GET_ALL_CAPS, and (after 4e57a872)
+    GR_GET_GLOBAL_SM_ORDER — confirms the inferred PPC masks {0x9,0x12,0x4} and the 580 SM-id programming order.
+  - Content diffs 32 -> 26 of 88 common controls (`m2-transcript/payload-after-m2.txt`). Still open: heap size
+    (0x5ec740 vs 0x580000 KiB), short name ("GP106-A"), GET_ENGINES_V2, 0x2080012f/014b statuses, perf/clock tables
+    (0x2080a612/a618/a61f), 0x20803002, 0x2080852e, 0x20809064.
+  - PCIe [M3]: LnkSta after the CUDA run is 2.5 GT/s (downgraded) x16 — nvdriver leaves the link at Gen1.
