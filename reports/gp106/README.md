@@ -112,9 +112,9 @@ GTX 1060 6GB 10de:1c03, subsystem 1458:3716 (Gigabyte). PCIe link 8 GT/s x16 as 
 |---|---|---|---|
 | M0 | Reproducible baseline on NixOS | **mostly done**: branch, pinned devshell, NixOS VFIO lab (`tools/gp106/vfio-lab`, stock and nvdriver arms), stock 580.178.04 baseline recorded ([hw-log.md](hw-log.md)); the gate's two root-only steps are outstanding | Turn the devshell into an in-repo `flake.nix` (reuse #113) once #113's direction is clear; record the stock-driver VFIO recovery procedure |
 | M1 | GP106 init to golden context on GTX 1060 | **done [HW-own] 2026-12-04**: golden note 4c4700bd and verified CUDA in the VFIO guest, both with plain #545 and with M1-T1 (hw-log.md) | Cold boot / repeated load and the rmmod refcount (#491/#513) |
-| M2 | Functional CUDA at boot clocks | **in progress**: verified copies, SAXPY, FMA at 31 % FP32 / 11 % DRAM of stock | Fix identity/NVML placeholders (name, bus width, L2, clocks, memory size); stock-vs-nvdriver RM transcript for class list and CE caps; concurrency, UVM, graphs, llama.cpp |
-| M3 | PCIe | not started | Port #524 onto #545 (conflict), verify link Gen3 |
-| M4 | Signed PMU on GP106 | not started | Generalize `prepare_runtime_clock` chip selection; needs the 580 PMU image extracted from the NVIDIA package (never from non-public sources) |
+| M2 | Functional CUDA at boot clocks | **in progress** [HW-own]: CUDA verified; name, FB info (bus width, L2, FBP/LTC), SM order, GR caps, CE caps, engine list now equal stock (25 of 88 controls still differ, `m2-transcript/`) | Heap size (needs a 580-sized internal heap), short name (PMU-keyed), 0x2080012f/014b, class list 0x800292; concurrency, UVM, graphs, llama.cpp |
+| M3 | PCIe | **done (opt-in)** [HW-own]: 580 XP speed-change sequence (REA + Unicorn oracle) trains Gen1 -> Gen3 x16; H2D/D2H 9.8/9.0 GB/s vs stock 6.1/8.0 (`pascal_link_train=3`, default off) | Gen1-at-idle needs P-state gen switching (M6); decide default-on |
+| M4 | Signed PMU on GP106 | **in progress** (offline): GP106 PMU/ACR images from the 580 package, gap analysis of the GP107 signed-PMU path | PMU boot + telemetry behind an opt-in parameter, then hardware run |
 | M5 | Thermal/fan | not started | Parse GP106 VBIOS thermal/fan tables. Thermal guard needs a per-chip check (gp102-power-reuse.md risk 1) |
 | M6 | Boost 3.0 | not started | Port #530 policy with GP106 limits from VBIOS only |
 | M7 | GDDR5 MCLK | not started, highest risk | Research nvgpu `gp106/mclk_gp106.c` + Nouveau ramgp100 for GDDR5. Leave P8 until there is evidence |
