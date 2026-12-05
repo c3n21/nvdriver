@@ -4220,7 +4220,12 @@ impl Engine for LiveEngine {
     fn gp107_cuda_boost(
         &mut self, gpu: u32, client: u32, handle: u32, flags: u32, duration: u32, destroy: bool,
     ) -> NvStatus {
-        if !self.present(gpu) || self.arch_mode != EngineArchMode::Pascal(ChipId::Gp107) || !self.has_gp107_graphics() {
+        // GP106 joins GP107 here: CUDA's PERF_BOOST (0x2080200a) reaches the runtime clock only
+        // when gp106_boost started one; otherwise nv_rs_runtime_request_clock still answers 0x56.
+        if !self.present(gpu)
+            || !matches!(self.arch_mode, EngineArchMode::Pascal(ChipId::Gp107 | ChipId::Gp106))
+            || !self.has_gp107_graphics()
+        {
             return NvStatus::NOT_SUPPORTED;
         }
         NvStatus(unsafe {
