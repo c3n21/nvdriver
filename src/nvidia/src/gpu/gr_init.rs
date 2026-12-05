@@ -324,10 +324,23 @@ fn tile_map(counts: &[u32], total: u32, map: &mut [u8; TILE_CAPACITY]) -> u32 {
     row_offset
 }
 
+/// What the SM-id helpers `_nv033477rm`, `_nv032936rm` and Graphics+a90 `_nv032985rm`
+/// read: the GPC count (Graphics+c78), GRinfo+560, GPU+420(0x1c) (GRinfo+5e8, PPC units
+/// per GPC), record +0 (TPC count) and records +30.. (PPC masks; record +20.. holds their
+/// bit counts, which `_nv032999rm` returns). Small arrays by value: the kernel build links
+/// no memcpy/memset.
+struct Units {
+    gpc_count: u32,
+    grinfo_560: u32,
+    ppcs_per_gpc: u32,
+    tpc_counts: [u32; MAX_GPCS],
+    ppc_masks: [[u32; 3]; MAX_GPCS],
+}
+
 /// `_nv032936rm(gpu, graphics, gpc, unit)`: the TPC mask of a PPC unit.
-fn ppc_mask(geometry: &Geometry, chip: &Chip, gpc: usize, unit: u32) -> u32 {
-    if gpc < geometry.gpc_count as usize && unit < chip.ppcs_per_gpc {
-        geometry.records[gpc].ppc_masks[unit as usize]
+fn ppc_mask(units: &Units, gpc: usize, unit: u32) -> u32 {
+    if gpc < units.gpc_count as usize && unit < units.ppcs_per_gpc && (unit as usize) < 3 {
+        units.ppc_masks[gpc][unit as usize]
     } else {
         0
     }
@@ -336,21 +349,15 @@ fn ppc_mask(geometry: &Geometry, chip: &Chip, gpc: usize, unit: u32) -> u32 {
 /// `_nv033477rm(gpu, graphics, masks, gpc, tpc, &score)`: the score of the
 /// configuration that is left when TPC `tpc` of GPC `gpc` is taken out of
 /// `masks`. `Err` is the status the original returns.
-fn sm_score(
-    geometry: &Geometry,
-    chip: &Chip,
-    masks: &[u32; MAX_GPCS],
-    gpc: usize,
-    tpc: u32,
-) -> Result<i32, NvStatus> {
-    let gpcs = geometry.gpc_count as usize;
+fn sm_score(units: &Units, masks: &[u32; MAX_GPCS], gpc: usize, tpc: u32) -> Result<i32, NvStatus> {
+    let gpcs = units.gpc_count as usize;
     if gpcs == 0 {
         return Err(GENERIC);
     }
     let bit = 1u32 << (tpc & 31);
     let mut counts = [0u32; MAX_GPCS];
     let (mut removed_gpc, mut removed_unit) = (false, false);
-    let (mut sum, mut largest, mut units) = (0u32, 0u32, 0u32);
+    let (mut sum, mut largest, mut counted) = (0u32, 0u32, 0u32);
     let mut least = 0x200u32;
     for index in 0..gpcs {
         let mut mask = masks[index];
@@ -366,14 +373,14 @@ fn sm_score(
         counts[index] = count;
         largest = largest.max(count);
         // _nv033002rm: a GPC without TPCs is logged and ends the routine.
-        let present = geometry.records[index].gpc.tpc_count;
+        let present = units.tpc_counts[index];
         if present == 0 {
             return Err(GENERIC);
         }
         least = least.min((count << 9) / present);
         // GPU+420(0x1c) units, whatever the record counts.
-        for unit in 0..chip.ppcs_per_gpc {
-            let mut mask = ppc_mask(geometry, chip, index, unit) & masks[index];
+        for unit in 0..units.ppcs_per_gpc {
+            let mut mask = ppc_mask(units, index, unit) & masks[index];
             if index == gpc && mask & bit != 0 {
                 if removed_unit {
                     return Err(GENERIC);
@@ -382,7 +389,7 @@ fn sm_score(
                 mask &= !bit;
             }
             if mask != 0 {
-                units += 1;
+                counted += 1;
             }
         }
     }
@@ -394,10 +401,11 @@ fn sm_score(
     }
     // _nv033005rm: GRinfo+560. A set PPC bit implies a counted PPC unit, so
     // the original's division cannot fault here; the check keeps this one total.
-    if geometry.grinfo_560 == 0 {
+    let grinfo_560 = units.grinfo_560;
+    if grinfo_560 == 0 {
         return Err(GENERIC);
     }
-    let world = (units << 9) / geometry.grinfo_560;
+    let world = (counted << 9) / grinfo_560;
     let average = (sum << 9) / gpcs as u32;
     let mut deviation = 0u32;
     for &count in &counts[..gpcs] {
@@ -414,17 +422,17 @@ fn sm_score(
 
 /// Graphics+a90 `_nv032985rm(gpu, graphics, gpc, tpc, &index)`: the position
 /// of the TPC among the TPCs of the GPC's PPC units. `Err` is status 0x40.
-fn tpc_position(geometry: &Geometry, chip: &Chip, gpc: usize, tpc: u32) -> Result<u32, NvStatus> {
+fn tpc_position(units: &Units, gpc: usize, tpc: u32) -> Result<u32, NvStatus> {
     let bit = 1u32 << (tpc & 31);
     let mut before = 0u32;
-    for unit in 0..chip.ppcs_per_gpc {
-        let mask = ppc_mask(geometry, chip, gpc, unit);
+    for unit in 0..units.ppcs_per_gpc {
+        let mask = ppc_mask(units, gpc, unit);
         if mask & bit != 0 {
             return Ok(before + (mask & !(u32::MAX << (tpc & 31))).count_ones());
         }
         // _nv032999rm: record +20 + 4 * unit.
-        if gpc < geometry.gpc_count as usize {
-            before = before.wrapping_add(geometry.records[gpc].ppc_tpcs[unit as usize]);
+        if gpc < units.gpc_count as usize && (unit as usize) < 3 {
+            before = before.wrapping_add(units.ppc_masks[gpc][unit as usize].count_ones());
         }
     }
     Err(INVALID_STATE)
@@ -435,6 +443,17 @@ fn tpc_position(geometry: &Geometry, chip: &Chip, gpc: usize, tpc: u32) -> Resul
 /// score (`_nv033477rm`; the first of equals). `Err` is the status the
 /// original returns; it has made no register access.
 fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
+    let mut units = Units {
+        gpc_count: geometry.gpc_count,
+        grinfo_560: geometry.grinfo_560,
+        ppcs_per_gpc: chip.ppcs_per_gpc,
+        tpc_counts: [0; MAX_GPCS],
+        ppc_masks: [[0; 3]; MAX_GPCS],
+    };
+    for (index, record) in geometry.records.iter().enumerate() {
+        units.tpc_counts[index] = record.gpc.tpc_count;
+        units.ppc_masks[index] = record.ppc_masks;
+    }
     let gpcs = geometry.gpc_count as usize;
     // Graphics+c90 _nv033010rm: GRinfo+550.
     let total = geometry.grinfo_550 as usize;
@@ -442,10 +461,10 @@ fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
     for (index, mask) in masks.iter_mut().enumerate().take(gpcs) {
         // _nv032998rm units; an overlap is logged and kept.
         for unit in 0..geometry.records[index].gpc.ppc_count {
-            *mask |= ppc_mask(geometry, chip, index, unit);
+            *mask |= ppc_mask(&units, index, unit);
         }
     }
-    for slot in 0..total {
+    for slot in geometry.sm_tpcs.iter_mut().take(total) {
         let mut best = -1i32;
         // The tables come zeroed from the allocator.
         let (mut best_gpc, mut best_tpc) = (0usize, 0u32);
@@ -454,7 +473,7 @@ fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
             let mut tpc = 0u32;
             while rest != 0 {
                 if rest & 1 != 0 {
-                    let score = sm_score(geometry, chip, &masks, index, tpc)?;
+                    let score = sm_score(&units, &masks, index, tpc)?;
                     if best < score {
                         best = score;
                         best_gpc = index;
@@ -466,7 +485,7 @@ fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
             }
         }
         masks[best_gpc] &= !(1u32 << (best_tpc & 31));
-        geometry.sm_tpcs[slot] = SmTpc {
+        *slot = SmTpc {
             gpc: best_gpc as u8,
             tpc: best_tpc as u8,
             physical: -1,
@@ -474,7 +493,7 @@ fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
     }
     for slot in 0..total {
         let entry = geometry.sm_tpcs[slot];
-        let position = tpc_position(geometry, chip, usize::from(entry.gpc), u32::from(entry.tpc))?;
+        let position = tpc_position(&units, usize::from(entry.gpc), u32::from(entry.tpc))?;
         // The bit of the fuse TPC mask (record +18) with that many set bits below it.
         let mask = geometry.records[usize::from(entry.gpc)].tpc_mask;
         let physical = (0..32u32)
@@ -483,6 +502,121 @@ fn sm_ids(geometry: &mut Geometry, chip: &Chip) -> Result<(), NvStatus> {
         geometry.sm_tpcs[slot].physical = physical.map_or(-1, |bit| bit as i8);
     }
     Ok(())
+}
+
+/// One entry of the GP10x SM-id table (GRinfo+578), in SM-id order. Pascal has one SM per
+/// TPC (Graphics+ef8 `_nv033076rm` returns 1), so the entry index is the SM id.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PascalSm {
+    /// Record +0: the GPC.
+    pub gpc: u8,
+    /// Record +4: the TPC as a bit of the union of the GPC's PPC masks.
+    pub tpc: u8,
+    /// Graphics+a90 `_nv032985rm(gpc, tpc)`: the TPC's position among the TPCs of the
+    /// GPC's PPC units, the TPC index of the GPC's register space (`_nv033407rm`).
+    pub logical: u8,
+}
+
+/// Graphics+b18 on GP100..GP108, `_nv033219rm(gpu, graphics)` (GV100 binds
+/// `_nv033220rm`, [`init_locked_into`]): the SM-id table, built from the per-GPC TPC counts
+/// (GPC+2608 bits 4:0, record +0) and PPC masks (GPC+c30+4n low byte, record +30..) the way
+/// `_nv033193rm` / `_nv033441rm` / `_nv032945rm` record them.
+///
+/// * The candidate mask of a GPC is the union of the masks of its first record+c units
+///   (`_nv032996rm`, PPC units with a TPC; GV100 uses record +8).
+/// * Each of the GRinfo+550 rounds scores every candidate with `_nv033477rm` and keeps the
+///   first best (`score > best`, best starting at -1), records +0 = GPC, +4 = TPC,
+///   +8 = 0 and +c = round, and resolves the TPC's position with Graphics+a90 at once.
+///   The kept TPC leaves the candidate mask after the round.
+///
+/// `ppcs_per_gpc` is GPU+420(0x1c) (GRinfo+5e8). The result depends only on the PPC units
+/// that hold TPCs, so any bound at least as large as the number of populated units gives
+/// the original's table. Each entry is handed to `emit` with its SM id as soon as its round
+/// ends (the original keeps them in GRinfo+578); an `Err` from `emit` ends the walk with that
+/// status. Returns the number of entries, or the status the original returns.
+pub fn pascal_sm_ids<F>(
+    tpc_counts: &[u32],
+    ppc_masks: &[[u32; 3]],
+    ppcs_per_gpc: u32,
+    mut emit: F,
+) -> Result<usize, NvStatus>
+where
+    F: FnMut(usize, PascalSm) -> Result<(), NvStatus>,
+{
+    let gpcs = tpc_counts.len().min(ppc_masks.len());
+    if gpcs > MAX_GPCS {
+        return Err(GENERIC);
+    }
+    let mut units = Units {
+        gpc_count: gpcs as u32,
+        grinfo_560: 0,
+        ppcs_per_gpc,
+        tpc_counts: [0; MAX_GPCS],
+        ppc_masks: [[0; 3]; MAX_GPCS],
+    };
+    // Record +c (`_nv033441rm`): PPC units with a TPC.
+    let mut ppc_present = [0u32; MAX_GPCS];
+    let mut total = 0u32;
+    for gpc in 0..gpcs {
+        let tpc_count = tpc_counts[gpc] & 0x1f;
+        units.tpc_counts[gpc] = tpc_count;
+        total += tpc_count;
+        let mut before = 0u32;
+        for unit in 0..ppcs_per_gpc.min(3) {
+            let word = ppc_masks[gpc][unit as usize] & 0xff;
+            let count = word.count_ones();
+            if count != 0 {
+                ppc_present[gpc] += 1;
+                // Record +8 and GRinfo+560 count units while fewer than record +1c
+                // (the graphics TPC count, `_nv033254rm`) TPCs were seen.
+                if before < tpc_count {
+                    units.grinfo_560 += 1;
+                }
+                before += count;
+            }
+            units.ppc_masks[gpc][unit as usize] = word;
+        }
+    }
+    // Graphics+c90 _nv033010rm: GRinfo+550.
+    let total = total as usize;
+    if total > MAX_TPCS {
+        return Err(GENERIC);
+    }
+    let mut masks = [0u32; MAX_GPCS];
+    for (index, mask) in masks.iter_mut().enumerate().take(gpcs) {
+        // _nv032996rm: record +c units; an overlap is logged and kept.
+        for unit in 0..ppc_present[index] {
+            *mask |= ppc_mask(&units, index, unit);
+        }
+    }
+    for slot in 0..total {
+        let mut best = -1i32;
+        // The table comes zeroed from the allocator.
+        let mut kept = PascalSm::default();
+        for index in 0..gpcs {
+            let mut rest = masks[index];
+            let mut tpc = 0u32;
+            while rest != 0 {
+                if rest & 1 != 0 {
+                    let score = sm_score(&units, &masks, index, tpc)?;
+                    if score > best {
+                        best = score;
+                        let logical = tpc_position(&units, index, tpc)?;
+                        kept = PascalSm {
+                            gpc: index as u8,
+                            tpc: tpc as u8,
+                            logical: logical as u8,
+                        };
+                    }
+                }
+                tpc += 1;
+                rest >>= 1;
+            }
+        }
+        masks[usize::from(kept.gpc)] &= !(1u32 << (kept.tpc & 31));
+        emit(slot, kept)?;
+    }
+    Ok(total)
 }
 
 /// `_nv033663rm(gpu, graphics)` on a newly constructed GV100 Graphics object,

@@ -8,6 +8,8 @@ use gp10x_gr_buffers::{chip_gr, ChipGr, GP102_GR, GP104_GR, GP107_GR};
 use crate::{clock::LinuxClock, firmware_pack::FirmwareBytes, gpu::LockedGpuRegisters};
 use nv_rs_core::rmapi::gpu::GrFloorsweeping;
 use nv_rs_core::gpu::{gp10x_gr_buffers, gp10x_gr_parity};
+use nv_rs_core::gpu::gr_init::{pascal_sm_ids, PascalSm};
+use nv_rs_abi::NvStatus;
 pub(crate) use gp10x_gr_buffers::{BUNDLE_BYTES, PAGEPOOL_BYTES};
 
 const FIFO_ACCESS: u32 = 0x400500;
@@ -434,7 +436,18 @@ impl Topology {
         for (gpc, dst) in tpc_masks.iter_mut().enumerate().take(self.gpcs as usize) {
             *dst = core::hint::black_box(self.tpc_mask(gpc));
         }
-        GrFloorsweeping { gpc_mask: (1 << self.gpcs) - 1, tpc_masks }
+        // Unpackable masks (a TPC above bit 4) leave the PPC masks unknown.
+        let mut ppc_masks = [0u16; 8];
+        for (gpc, dst) in ppc_masks.iter_mut().enumerate().take(self.gpcs as usize) {
+            match GrFloorsweeping::pack_ppc_masks(self.ppc_masks[gpc]) {
+                Some(packed) => *dst = core::hint::black_box(packed),
+                None => {
+                    ppc_masks = [0; 8];
+                    break;
+                }
+            }
+        }
+        GrFloorsweeping { gpc_mask: (1 << self.gpcs) - 1, tpc_masks, ppc_masks }
     }
 
     /// gf100_gr_init: vsc stream master, zcull (gf100_gr_init_zcull), active LTCs, ROP FBPs, SWDX PES mask.
@@ -552,24 +565,55 @@ impl Topology {
         let c = chip_gr(self.chip);
         let mut dist = [0u32; MAX_TPCS / 4 + 1];
         let mut gpc_ids = [0u32; 16];
-        let mut sm = 0u32;
-        for tpc in 0..u32::from(self.tpc_max) {
-            for gpc in 0..self.gpcs as usize {
-                if tpc >= u32::from(self.tpcs[gpc]) {
-                    continue;
-                }
-                let tpc_base = gpc_register(gpc, 0x4000 + tpc * 0x800);
-                guard.write(tpc_base + 0x698, sm)?;
-                guard.write(gpc_register(gpc, 0xc10 + tpc * 4), sm)?;
-                guard.write(tpc_base + 0x088, sm)?;
-                dist[(sm / 4) as usize] |= ((gpc as u32) << 4 | tpc) << (8 * (sm % 4));
-                let slot = gpc + (c.gpc_nr * (tpc / 4)) as usize;
-                if slot >= gpc_ids.len() {
-                    return Err(-19);
-                }
-                gpc_ids[slot] |= sm << (8 * (tpc % 4));
-                sm += 1;
+        // 580 GP10x: SM-id table from Graphics+b18 `_nv033219rm` (shared with the rmapi
+        // answer of 0x2080121b); per SM, `_nv033407rm` writes TPC+698, GPC+c10+4*logical and
+        // TPC+088 at the logical TPC (Graphics+a90), and `_nv033309rm` packs record +0/+4
+        // into 0x405b60.. and the SM id into 0x405ba0.. (slot gpc + GPCs * bit 2 of the TPC).
+        let gpcs = self.gpcs as usize;
+        let mut tpc_counts = [0u32; MAX_GPCS];
+        let mut ppc_masks = [[0u32; 3]; MAX_GPCS];
+        for gpc in 0..gpcs {
+            tpc_counts[gpc] = u32::from(self.tpcs[gpc]);
+            for ppc in 0..MAX_PPCS {
+                ppc_masks[gpc][ppc] = u32::from(self.ppc_masks[gpc][ppc]);
             }
+        }
+        let gpc_nr = c.gpc_nr;
+        let mut failure = 0i32;
+        let emit = |sm: usize, entry: PascalSm| -> Result<(), NvStatus> {
+            let fail = |code: i32, failure: &mut i32| {
+                *failure = code;
+                NvStatus(0xffff)
+            };
+            let sm = sm as u32;
+            let gpc = usize::from(entry.gpc);
+            let tpc = u32::from(entry.tpc);
+            let logical = u32::from(entry.logical);
+            let slot = gpc + (gpc_nr * ((tpc >> 2) & 1)) as usize;
+            if (sm / 4) as usize >= dist.len() || slot >= gpc_ids.len() {
+                return Err(fail(-19, &mut failure));
+            }
+            let tpc_base = gpc_register(gpc, 0x4000 + logical * 0x800);
+            for (register, value) in [
+                (tpc_base + 0x698, sm),
+                (gpc_register(gpc, 0xc10 + logical * 4), sm & 0xff),
+                (tpc_base + 0x088, sm),
+            ] {
+                if let Err(code) = guard.write(register, value) {
+                    return Err(fail(code, &mut failure));
+                }
+            }
+            dist[(sm / 4) as usize] |= ((((gpc as u32) << 4) & 0xff) | (tpc & 0xf)) << (8 * (sm % 4));
+            gpc_ids[slot] |= sm << (8 * (tpc % 4));
+            Ok(())
+        };
+        let count = match pascal_sm_ids(&tpc_counts[..gpcs], &ppc_masks[..gpcs], c.ppc_nr as u32, emit) {
+            Ok(count) => count,
+            Err(_) if failure != 0 => return Err(failure),
+            Err(_) => return Err(-19),
+        };
+        if count != usize::from(self.tpc_total) {
+            return Err(-19);
         }
         let counts = self.num_tpc_per_gpc();
         for index in 0..4u32 {
