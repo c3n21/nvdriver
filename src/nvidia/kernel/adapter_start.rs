@@ -1642,6 +1642,7 @@ const NOTE_XP_LINK_BEFORE: u32 = 0x584c_0001;
 const NOTE_XP_LINK_ALLOWANCE: u32 = 0x584c_0002;
 const NOTE_XP_LINK_STATUS: u32 = 0x584c_0003;
 const NOTE_XP_LINK_AFTER: u32 = 0x584c_0004;
+const NOTE_XP_LINK_SOURCE: u32 = 0x584c_0005;
 
 /// Owner services for [`nv_rs_core::gpu::xp_link`] on a GP10x without the
 /// OBJBIF StateLoad context. Timer: deadline of GPU+0x1e08's configured
@@ -1735,9 +1736,46 @@ fn pascal_xp_link_at_load(
                 .ok()?
         })
     };
-    let Ok(Some((default_us, gpu_4de4, gpu_4de5, access))) = software else {
-        note(NOTE_XP_LINK_REFUSED, 1);
-        return Ok(());
+    // The Pascal runtime path constructs no PF GPU object; then use the values
+    // 580 has there for a Linux, non-vGPU, physical-function GP10x at load
+    // (xp_link::pascal_owner_inputs, reports/gp106/m3-pcie-rea.md §7).
+    let (default_us, gpu_4de4, gpu_4de5, access) = match software {
+        Ok(Some(inputs)) => {
+            note(NOTE_XP_LINK_SOURCE, 0);
+            inputs
+        }
+        _ => {
+            let boot_0 = guard.read(0)?;
+            let boot_1 = guard.read(4)?;
+            let derived = match xp_link::pascal_owner_inputs(boot_0, boot_1) {
+                Ok(derived) => derived,
+                Err(xp_link::PascalInputRefusal::NotAttached) => {
+                    note(NOTE_XP_LINK_REFUSED, 4);
+                    return Ok(());
+                }
+                Err(xp_link::PascalInputRefusal::VirtualFunction) => {
+                    note(NOTE_XP_LINK_REFUSED, 5);
+                    return Ok(());
+                }
+            };
+            let (mut domain, mut bus, mut slot, mut function) = (0u16, 0u8, 0u8, 0u8);
+            if !unsafe { nv_rs_pci_bdf(pci, &mut domain, &mut bus, &mut slot, &mut function) } {
+                note(NOTE_XP_LINK_REFUSED, 1);
+                return Ok(());
+            }
+            note(NOTE_XP_LINK_SOURCE, 1);
+            (
+                derived.default_timeout_us,
+                derived.gpu_4de4,
+                derived.gpu_4de5,
+                xp_link::pascal_access_inputs(access::PciAddress {
+                    domain: u32::from(domain),
+                    bus,
+                    slot,
+                    function,
+                }),
+            )
+        }
     };
     // _nv031156rm; its OS PCI lookup is not available here, so that path refuses.
     match access::validate_with(&access, |_| Err(NvStatus::NOT_SUPPORTED)) {

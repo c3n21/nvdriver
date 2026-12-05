@@ -287,3 +287,55 @@ Risks:
 
 Future (not wired): bind the call to P-state changes, with the gen taken from the VBIOS
 perf entry, once nvdriver has a Perf change sequence. That would match stock idle-Gen1.
+
+## 7. Hardware run 1 and the Pascal owner inputs (2026-12-05)
+
+[HW-own] `pascal_link_train=3` on the GTX 1060 (gp106/dev 50b4bd73, results
+`lab-results/20261205-080359-rust-linktrain3`). Only note `584c0000 00000001` appeared. The
+PF GPU object (`device_software`, Phase::Constructed) is never built on the
+Pascal runtime path, so the lookup returned nothing. The link stayed at
+2.5 GT/s. There was no AER and the host stayed clean.
+
+What 580 has in those fields for GP10x at StateLoad:
+
+- **GPU+0x4de4 / +0x4de5** [E+D]. The only writer is `_nv031028rm` (GPU construct,
+  called from `_nv031364rm`). The virtualization mode comes from
+  `_nv030705rm` = GPU HAL +0x478, with the OS query `_nv049679rm` as fallback.
+  Mode 1 sets 4de5 and 4de2. Mode 2 sets 4de4 and 4de2. Mode 3 sets 4de2 and 4de3.
+  The PMC_BOOT_1 (BAR0 0x4) [17:16] == 1 branch sets 4de4 or 4de5 from hypervisor
+  data at GPU+0x5408. The GPU binders `_nv005978rm`/`_nv005980rm` were run in Unicorn
+  (owners at obj+0x80 chip and +0x88 RM; harness reproduces the GV100 json:
+  +0x478 `_nv030703rm`, +0x2c8 `_nv031157rm`, +0x2a8 `_nv030801rm`,
+  +0x210 `_nv031094rm`). They bind +0x478 = `_nv030703rm` (`mov eax,-1; ret`)
+  for 0x1e/0x1f/0x20/0x21 and 0x23 under RM variants 2 and 3. `_nv049679rm` is
+  `xor eax,eax; ret`. The mode is therefore 0, and both flags are 0 unless PMC_BOOT_1[17:16] == 1
+  (SR-IOV VF), which is refused.
+- **Default timeout** [D]. `_nv049687rm`: if GPU+0x1e30 (compute refs) <= 0 and
+  `_nv036619rm` (-> `os_is_vgx_hyper`, which is `NV_FALSE` unless built with
+  `NV_VGX_HYPER`; open-gpu-kernel-modules os-interface.c) is false, it stores
+  0x3d0900 = 4,000,000 µs with flags 8 (OS_TIMER) and scale 1. The scale is 0x3c only if
+  GPU+0x90e (emulation) or +0x4de2 is set. The 30 s (compute refs) and 1.8 s / 4 s (VGX)
+  branches do not apply at load. `_nv059507rm` keeps a registry override
+  (`overridden`). None is set in the lab.
+- **`_nv031156rm`** [D]. Its instruction structure matches the open-source
+  `gpuSanityCheckRegisterAccess_IMPL` [I]:
+  - +0x917/+0x918/+0x926 in reset → 0x10.
+  - !+0x915 attached → 0xf.
+  - GPU+0x2c8 VF register check (`_nv031157rm` = 0 on Pascal).
+  - `_nv030927rm` full power = !(+0x909 standby || +0x90a hibernate) → OK.
+  - Otherwise OK if GC6 entering/entered (+0x69e4 1/3 with PCI lookup), +0x963,
+    HFRP (+0x2430→+0x100), +0x949 or +0x90c (PM resume); else 0x11.
+
+  For a plain PCIe endpoint behind a root port, attached, at full power, not in reset or GC6,
+  580 returns 0 without the PCI lookup. The kernel evaluates this through
+  `validate_with` with `xp_link::pascal_access_inputs` (lookup callback refuses).
+
+Change: when the PF object is absent, `pascal_xp_link_at_load` reads
+PMC_BOOT_0/1 and uses `xp_link::pascal_owner_inputs` (4 s, 4de4 = 4de5 = 0).
+It refuses with note 0x584c0000 = 4 if BOOT_0 reads all ones, = 5 for a VF, and = 1 if
+the PCI BDF is unavailable. New note 0x584c0005 records the input source (0 = PF object, 1 =
+Pascal-derived). GV100 is untouched. The oracle replay is unchanged and still matches.
+
+Expected next run (`pascal_link_train=3`): `584c0005 1`, `584c0001` with bits
+19:16 = 1, `584c0002` with bits 1:0 = 3 (if straps, FUSE and 0x8c1c0 allow Gen3),
+`584c0003 03000000`, `584c0004` with bits 19:16 = 3, guest LnkSta 8GT/s.

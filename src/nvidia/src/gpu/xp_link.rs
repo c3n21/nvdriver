@@ -280,6 +280,82 @@ pub fn read_speed_allowance<R: RegisterIo>(
     Ok((gen2, gen3))
 }
 
+/// 580's configured default GPU timeout on Linux without NVIDIA vGPU and with
+/// no compute references (true at StateLoad): `_nv049687rm` stores 0x3d0900
+/// with OS_TIMER flags and scale 1 (scale 60 only for GPU+0x90e emulation or
+/// GPU+0x4de2 virtual), after `_nv036619rm` -> `os_is_vgx_hyper()` == false.
+pub const LINUX_DEFAULT_TIMEOUT_US: u32 = 4_000_000;
+
+/// GPU-object inputs of this path for a GP10x when the PF GPU object is not
+/// constructed (the Pascal runtime path). Derivation in
+/// reports/gp106/m3-pcie-rea.md §7.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PascalOwnerInputs {
+    pub default_timeout_us: u32,
+    /// GPU+0x4de4 (suppresses the FUSE 0x21250 read).
+    pub gpu_4de4: bool,
+    /// GPU+0x4de5 (0x137450 = 3 before training).
+    pub gpu_4de5: bool,
+}
+
+/// Why [`pascal_owner_inputs`] cannot state 580's values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PascalInputRefusal {
+    /// PMC_BOOT_0 read back all ones: the GPU is not reachable.
+    NotAttached,
+    /// PMC_BOOT_1[17:16] == 1: `_nv031028rm` takes its virtual-function
+    /// branch, where GPU+0x4de4/+0x4de5 come from hypervisor data.
+    VirtualFunction,
+}
+
+/// `_nv031028rm` (GPU construct) sets GPU+0x4de4/+0x4de5 only for
+/// virtualization mode 1 (+0x4de5) or 2 (+0x4de4), or on the PMC_BOOT_1
+/// [17:16] == 1 branch. The mode is GPU+0x478 = `_nv030703rm` (returns
+/// 0xffffffff on every Pascal chip and GV100) then the OS query
+/// `_nv049679rm`, which returns 0 on Linux: mode 0, both flags clear.
+pub const fn pascal_owner_inputs(
+    pmc_boot_0: u32,
+    pmc_boot_1: u32,
+) -> Result<PascalOwnerInputs, PascalInputRefusal> {
+    if pmc_boot_0 == u32::MAX {
+        return Err(PascalInputRefusal::NotAttached);
+    }
+    if (pmc_boot_1 >> 16) & 3 == 1 {
+        return Err(PascalInputRefusal::VirtualFunction);
+    }
+    Ok(PascalOwnerInputs {
+        default_timeout_us: LINUX_DEFAULT_TIMEOUT_US,
+        gpu_4de4: false,
+        gpu_4de5: false,
+    })
+}
+
+/// `_nv031156rm` (= gpuSanityCheckRegisterAccess) inputs of a GPU that is
+/// attached (+0x915), not in full-chip reset (+0x917/+0x918/+0x926), at full
+/// power (+0x908 bits 23:8 = standby/hibernate clear), not in GC6 (+0x69e4 0,
+/// +0x963 clear) and not resuming (+0x90c). Those are the conditions under
+/// which the owner calls this path at load; GPU+0x2c8 is `_nv031157rm`
+/// (return 0) for every Pascal chip. With these inputs the validator returns
+/// 0 without its OS PCI lookup. The caller must hold the GPU and have
+/// observed it reachable ([`pascal_owner_inputs`]).
+pub const fn pascal_access_inputs(
+    pci: crate::gpu::gv100::load::access::PciAddress,
+) -> crate::gpu::gv100::load::access::AccessInputs {
+    crate::gpu::gv100::load::access::AccessInputs {
+        gpu_908: 0,
+        gpu_90c: false,
+        gpu_915: true,
+        gpu_917: false,
+        gpu_918: 0,
+        gpu_926: false,
+        gpu_949: false,
+        gpu_963: false,
+        gpu_69e4: 0,
+        peer_2430_100: false,
+        pci,
+    }
+}
+
 /// The mode OBJBIF StateLoad (`_nv017632rm`) requests when Perf PCIe gen
 /// switching does not own the link: 4 if OBJBIF+0x956, else 3/2/1 from
 /// +0x955/+0x954.

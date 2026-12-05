@@ -247,3 +247,52 @@ fn control_callbacks_write_the_original_registers_in_order() {
         ]
     );
 }
+
+#[test]
+fn pascal_owner_inputs_follow_the_construct_and_timeout_policy() {
+    // GP106 PMC_BOOT_0 with PMC_BOOT_1 of a physical function.
+    assert_eq!(
+        pascal_owner_inputs(0x1360_00a1, 0),
+        Ok(PascalOwnerInputs {
+            default_timeout_us: 4_000_000,
+            gpu_4de4: false,
+            gpu_4de5: false,
+        })
+    );
+    assert_eq!(
+        pascal_owner_inputs(0x1360_00a1, 2 << 16),
+        Ok(PascalOwnerInputs {
+            default_timeout_us: 4_000_000,
+            gpu_4de4: false,
+            gpu_4de5: false,
+        })
+    );
+    assert_eq!(
+        pascal_owner_inputs(0x1360_00a1, 1 << 16),
+        Err(PascalInputRefusal::VirtualFunction)
+    );
+    assert_eq!(
+        pascal_owner_inputs(u32::MAX, 0),
+        Err(PascalInputRefusal::NotAttached)
+    );
+}
+
+#[test]
+fn pascal_access_inputs_pass_the_validator_without_a_pci_lookup() {
+    use crate::gpu::gv100::load::access::{validate_with, PciAddress};
+    let pci = PciAddress {
+        domain: 0,
+        bus: 1,
+        slot: 0,
+        function: 0,
+    };
+    let inputs = pascal_access_inputs(pci);
+    assert_eq!(
+        validate_with(&inputs, |_| panic!("lookup must not run")),
+        Ok(NvStatus::OK)
+    );
+    // Standby/hibernate (+0x909/+0x90a) would be NOT_FULL_POWER (0x11).
+    let mut standby = inputs;
+    standby.gpu_908 = 0x100;
+    assert_eq!(validate_with(&standby, |_| Ok(false)), Ok(NvStatus(0x11)));
+}
