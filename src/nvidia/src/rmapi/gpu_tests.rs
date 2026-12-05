@@ -8579,3 +8579,28 @@ fn gp106_ce_all_caps_matches_stock_gtx_1060() {
     expected[0x80] = 0x0f;
     assert_eq!(params, expected);
 }
+
+// [HW-own] On the GTX 1060 the first device open read the attach registers after the Pascal
+// runtime had recorded its topology, and replaced it with one without PPC masks, so
+// 0x2080121b fell back to the round-robin order the hardware was not programmed with.
+#[test]
+fn attach_registers_keep_the_runtime_pascal_topology() {
+    let mut node = Box::new(Node::new());
+    let mut gpu = v100(0);
+    gpu.card.pci_info.device_id = 0x1c03;
+    let mut facts = GpuFacts::new(0x1360_00a1, 0x1c03_10de, 0x3716_1458, 0xa1);
+    let runtime = GrFloorsweeping {
+        gpc_mask: 0x3,
+        tpc_masks: [0x1f, 0x1f, 0, 0, 0, 0, 0, 0],
+        ppc_masks: [GTX_1060_PPC, GTX_1060_PPC, 0, 0, 0, 0, 0, 0],
+    };
+    facts.gr_fs = Some(runtime);
+    gpu.facts = Some(facts);
+    node.gpus.add(gpu).unwrap();
+    node.gpu_open(0).unwrap();
+    let mut registers = [0xbadf_5040u32; super::node::ATTACH_REGISTERS.len()];
+    registers[0] = 0xa;
+    registers[1] = 1;
+    node.gpu_attach_registers(0, &registers).unwrap();
+    assert_eq!(node.gpus.facts(0xb300).unwrap().gr_fs, Some(runtime));
+}

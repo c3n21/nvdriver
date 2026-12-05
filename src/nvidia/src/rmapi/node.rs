@@ -3832,9 +3832,17 @@ impl<const C: usize, const R: usize, A: RmAlloc> ControlNode<C, R, A> {
         words.copy_from_slice(&values[2..2 + kernel_ce::REGISTERS.len()]);
         let mut fs_words = [0u32; 9];
         fs_words.copy_from_slice(&values[13..22]);
-        facts.gr_fs = Some(crate::rmapi::gpu::GrFloorsweeping::from_registers(
-            &fs_words,
-        ));
+        // The Pascal runtime records the topology it programmed the SM ids from (with PPC
+        // masks) at adapter start, before this first open. SM-order controls must report that
+        // same topology, so it is kept; these registers only fill in when it is absent.
+        if !facts
+            .gr_fs
+            .is_some_and(|fs| fs.ppc_masks.iter().any(|&mask| mask != 0))
+        {
+            facts.gr_fs = Some(crate::rmapi::gpu::GrFloorsweeping::from_registers(
+                &fs_words,
+            ));
+        }
         facts.ecc_enabled = (values[22] >> 20) != 0xbad && (values[22] & 1) != 0;
         let mut active_nvlink_mask = 0u32;
         for (link, &val) in values[23..29].iter().enumerate() {
