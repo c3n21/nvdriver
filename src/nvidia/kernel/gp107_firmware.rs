@@ -2343,6 +2343,10 @@ impl PreparedFirmware {
             return result;
         }
 
+        // The PMU build tag/key reach the RM API activation inside `run` through a
+        // per-GPU stash, not through Gp107RuntimeResources: a field there grows this
+        // frame past the kernel gate's 1,024-byte bound. Cleared as soon as `run` returns.
+        stash_pmu_build(pci, cycle);
         let mut aperture_lost = false;
         let result = cycle
             .resources()
@@ -2360,6 +2364,7 @@ impl PreparedFirmware {
                 aperture_lost = control.is_some_and(|control| control.aperture_lost);
                 result
             });
+        clear_pmu_build(pci);
         if let Err(Gp107RuntimeError::Uncertain(error)) = result {
             reservation.retain(allocation);
             return Err(Fatal(error));
@@ -2579,7 +2584,6 @@ impl ActiveAcrCycle {
             global_bytes: self.state.global_bytes as u64,
             graphics_runlist: channel.runlist,
             floorsweeping: self.state.floorsweeping.ok_or(-5)?,
-            pmu_build: self.pmu.as_ref().and_then(|pmu| pmu.get_ref().build_keys()),
         })
     }
 
@@ -2673,7 +2677,6 @@ pub(crate) struct Gp107RuntimeResources {
     global_bytes: u64,
     pub(crate) graphics_runlist: u32,
     pub(crate) floorsweeping: nv_rs_core::rmapi::gpu::GrFloorsweeping,
-    pub(crate) pmu_build: Option<[[u8; 16]; 2]>,
 }
 
 impl Gp107RuntimeResources {
@@ -2855,4 +2858,69 @@ fn restore_acr_transaction(
         unsafe { nv_rs_bringup_note(pci, 0x4c47_006b, 1) };
     }
     Ok(())
+}
+
+/// Owner (PCI token) and words of the PMU UNIT_INIT build tag and key (super-surface
+/// +0x10624/+0x10634), valid only while a runtime callback runs. 0 owner = empty.
+static PMU_BUILD_OWNER: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static PMU_BUILD_WORDS: [core::sync::atomic::AtomicU64; 4] = [
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+    core::sync::atomic::AtomicU64::new(0),
+];
+
+#[inline(never)]
+fn stash_pmu_build(pci: *mut c_void, cycle: &ActiveAcrCycle) {
+    use core::sync::atomic::Ordering;
+    let Some(build) = cycle.pmu.as_ref().and_then(|pmu| pmu.get_ref().build_keys()) else {
+        return;
+    };
+    let mut i = 0;
+    while i < 4 {
+        let field = &build[i / 2];
+        let base = (i % 2) * 8;
+        let mut word = 0u64;
+        let mut b = 0;
+        while b < 8 {
+            word |= u64::from(field[base + b]) << (8 * b);
+            b += 1;
+        }
+        PMU_BUILD_WORDS[i].store(word, Ordering::Relaxed);
+        i += 1;
+    }
+    PMU_BUILD_OWNER.store(pci as usize, Ordering::Release);
+}
+
+#[inline(never)]
+fn clear_pmu_build(pci: *mut c_void) {
+    use core::sync::atomic::Ordering;
+    if PMU_BUILD_OWNER.load(Ordering::Acquire) != pci as usize {
+        return;
+    }
+    PMU_BUILD_OWNER.store(0, Ordering::Release);
+    let mut i = 0;
+    while i < 4 {
+        PMU_BUILD_WORDS[i].store(0, Ordering::Relaxed);
+        i += 1;
+    }
+}
+
+/// The PMU build tag and key for `pci`, if its PMU session supplied them and a runtime
+/// callback for it is running.
+#[inline(never)]
+pub(crate) fn pmu_build_keys(pci: *mut c_void) -> Option<([u8; 16], [u8; 16])> {
+    use core::sync::atomic::Ordering;
+    if pci.is_null() || PMU_BUILD_OWNER.load(Ordering::Acquire) != pci as usize {
+        return None;
+    }
+    let mut tag = [core::hint::black_box(0u8); 16];
+    let mut key = [core::hint::black_box(0u8); 16];
+    let mut i = 0;
+    while i < 16 {
+        tag[i] = (PMU_BUILD_WORDS[i / 8].load(Ordering::Relaxed) >> (8 * (i % 8))) as u8;
+        key[i] = (PMU_BUILD_WORDS[2 + i / 8].load(Ordering::Relaxed) >> (8 * (i % 8))) as u8;
+        i += 1;
+    }
+    Some((tag, key))
 }

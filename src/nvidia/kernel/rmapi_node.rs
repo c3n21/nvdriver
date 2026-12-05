@@ -2143,7 +2143,7 @@ pub(crate) unsafe fn activate_legacy_runtime(
                         fn nv_rs_gp106_pmu() -> bool;
                     }
                     if unsafe { nv_rs_gp106_pmu() } {
-                        if let Some([tag, key]) = resources.pmu_build {
+                        if let Some((tag, key)) = crate::gp107_firmware::pmu_build_keys(pci) {
                             facts.short_name.set_build_keys(tag, key);
                         }
                     }

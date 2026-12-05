@@ -23,15 +23,69 @@ const SHA256_H0: [u32; 8] = [
 ];
 
 const SHA256_K: [u32; 64] = [
-    0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1, 0x923f_82a4,
-    0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3, 0x72be_5d74, 0x80de_b1fe,
-    0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f,
-    0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da, 0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
-    0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc,
-    0x5338_0d13, 0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
-    0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070, 0x19a4_c116,
-    0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-    0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208, 0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7,
+    0x428a_2f98,
+    0x7137_4491,
+    0xb5c0_fbcf,
+    0xe9b5_dba5,
+    0x3956_c25b,
+    0x59f1_11f1,
+    0x923f_82a4,
+    0xab1c_5ed5,
+    0xd807_aa98,
+    0x1283_5b01,
+    0x2431_85be,
+    0x550c_7dc3,
+    0x72be_5d74,
+    0x80de_b1fe,
+    0x9bdc_06a7,
+    0xc19b_f174,
+    0xe49b_69c1,
+    0xefbe_4786,
+    0x0fc1_9dc6,
+    0x240c_a1cc,
+    0x2de9_2c6f,
+    0x4a74_84aa,
+    0x5cb0_a9dc,
+    0x76f9_88da,
+    0x983e_5152,
+    0xa831_c66d,
+    0xb003_27c8,
+    0xbf59_7fc7,
+    0xc6e0_0bf3,
+    0xd5a7_9147,
+    0x06ca_6351,
+    0x1429_2967,
+    0x27b7_0a85,
+    0x2e1b_2138,
+    0x4d2c_6dfc,
+    0x5338_0d13,
+    0x650a_7354,
+    0x766a_0abb,
+    0x81c2_c92e,
+    0x9272_2c85,
+    0xa2bf_e8a1,
+    0xa81a_664b,
+    0xc24b_8b70,
+    0xc76c_51a3,
+    0xd192_e819,
+    0xd699_0624,
+    0xf40e_3585,
+    0x106a_a070,
+    0x19a4_c116,
+    0x1e37_6c08,
+    0x2748_774c,
+    0x34b0_bcb5,
+    0x391c_0cb3,
+    0x4ed8_aa4a,
+    0x5b9c_ca4f,
+    0x682e_6ff3,
+    0x748f_82ee,
+    0x78a5_636f,
+    0x84c8_7814,
+    0x8cc7_0208,
+    0x90be_fffa,
+    0xa450_6ceb,
+    0xbef9_a3f7,
     0xc671_78f2,
 ];
 
@@ -91,17 +145,19 @@ struct Sha256State {
     blk: [u8; 64],
     buf_len: usize,
     total_len: u64,
-    w: [u32; 64],
 }
 
 impl Sha256State {
+    /// Inlined so the ~370-byte state is built in the caller's frame instead of returned
+    /// by value (a by-value return of this size is lowered to memcpy, which the kernel
+    /// object cannot link).
+    #[inline(always)]
     fn new() -> Self {
         Self {
             h: SHA256_H0,
-            blk: [0u8; 64],
+            blk: [core::hint::black_box(0u8); 64],
             buf_len: 0,
             total_len: 0,
-            w: [0u32; 64],
         }
     }
 
@@ -114,9 +170,11 @@ impl Sha256State {
 
     #[inline(never)]
     fn compress(&mut self) {
+        // Message schedule: every word is written below before it is read.
+        let mut w = [core::hint::black_box(0u32); 64];
         let mut i = 0usize;
         while i < 16 {
-            self.w[i] = u32::from_be_bytes([
+            w[i] = u32::from_be_bytes([
                 self.blk[4 * i],
                 self.blk[4 * i + 1],
                 self.blk[4 * i + 2],
@@ -125,13 +183,11 @@ impl Sha256State {
             i += 1;
         }
         while i < 64 {
-            let s0 =
-                self.w[i - 15].rotate_right(7) ^ self.w[i - 15].rotate_right(18) ^ (self.w[i - 15] >> 3);
-            let s1 =
-                self.w[i - 2].rotate_right(17) ^ self.w[i - 2].rotate_right(19) ^ (self.w[i - 2] >> 10);
-            self.w[i] = self.w[i - 16]
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
                 .wrapping_add(s0)
-                .wrapping_add(self.w[i - 7])
+                .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
             i += 1;
         }
@@ -151,7 +207,7 @@ impl Sha256State {
                 .wrapping_add(s1)
                 .wrapping_add(ch)
                 .wrapping_add(SHA256_K[r])
-                .wrapping_add(self.w[r]);
+                .wrapping_add(w[r]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let t2 = s0.wrapping_add(maj);
@@ -228,7 +284,7 @@ impl Sha256State {
 #[inline(never)]
 fn hmac_sha256(key: &[u8; 16], msg: &[u8], out: &mut [u8; 32]) {
     let mut sha = Sha256State::new();
-    let mut pad = [0u8; 64];
+    let mut pad = [core::hint::black_box(0u8); 64];
     let mut i = 0usize;
     while i < 64 {
         let kb = if i < 16 { key[i] } else { 0 };
@@ -237,7 +293,7 @@ fn hmac_sha256(key: &[u8; 16], msg: &[u8], out: &mut [u8; 32]) {
     }
     sha.update(&pad);
     sha.update(msg);
-    let mut inner_hash = [0u8; 32];
+    let mut inner_hash = [core::hint::black_box(0u8); 32];
     sha.finalize(&mut inner_hash);
 
     sha.reset();
@@ -268,7 +324,7 @@ fn aes128_expand_key(key: &[u8; 16], rk: &mut [u32; 44]) {
     }
     while i < 44 {
         let mut temp = rk[i - 1];
-        if i % 4 == 0 {
+        if i.is_multiple_of(4) {
             temp = aes_sub_word(temp.rotate_left(8)) ^ AES_RCON[(i / 4) - 1];
         }
         rk[i] = rk[i - 4] ^ temp;
@@ -320,12 +376,8 @@ fn aes128_decrypt_block(rk: &[u32; 44], input: &[u8; 16], output: &mut [u8; 16])
         s[9] = s[5];
         s[5] = s[1];
         s[1] = t1;
-        let t2 = s[2];
-        s[2] = s[10];
-        s[10] = t2;
-        let t6 = s[6];
-        s[6] = s[14];
-        s[14] = t6;
+        s.swap(2, 10);
+        s.swap(6, 14);
         let t3 = s[3];
         s[3] = s[7];
         s[7] = s[11];
@@ -367,12 +419,8 @@ fn aes128_decrypt_block(rk: &[u32; 44], input: &[u8; 16], output: &mut [u8; 16])
     s[9] = s[5];
     s[5] = s[1];
     s[1] = t1;
-    let t2 = s[2];
-    s[2] = s[10];
-    s[10] = t2;
-    let t6 = s[6];
-    s[6] = s[14];
-    s[14] = t6;
+    s.swap(2, 10);
+    s.swap(6, 14);
     let t3 = s[3];
     s[3] = s[7];
     s[7] = s[11];
@@ -417,12 +465,12 @@ impl ShortNameState {
     pub const fn new() -> Self {
         Self {
             stage: ShortNameStage::Unloaded,
-            tag: [0u8; 16],
-            key: [0u8; 16],
+            tag: [core::hint::black_box(0u8); 16],
+            key: [core::hint::black_box(0u8); 16],
             matched_index: None,
             pci_dev_id: 0,
             subsys_dev_id: 0,
-            short_name: [0u8; 64],
+            short_name: [core::hint::black_box(0u8); 64],
             short_len: 0,
         }
     }
@@ -481,7 +529,7 @@ impl ShortNameState {
                 return Err(NvStatus(0x1f));
             }
 
-            let mut mac = [0u8; 32];
+            let mut mac = [core::hint::black_box(0u8); 32];
             hmac_sha256(&self.key, ct, &mut mac);
             let mut diff = 0u8;
             let mut i = 0usize;
@@ -499,14 +547,14 @@ impl ShortNameState {
                 return Err(NvStatus(0x1a));
             }
 
-            let mut rk = [0u32; 44];
+            let mut rk = [core::hint::black_box(0u32); 44];
             aes128_expand_key(&self.key, &mut rk);
 
             let mut pt = [0u8; 16 * MAX_CIPHER_BLOCKS];
             let mut blk_idx = 0usize;
             while blk_idx < n_blocks {
-                let mut ct_blk = [0u8; 16];
-                let mut pt_blk = [0u8; 16];
+                let mut ct_blk = [core::hint::black_box(0u8); 16];
+                let mut pt_blk = [core::hint::black_box(0u8); 16];
                 let src_off = 1 + 16 * blk_idx;
                 let mut j = 0usize;
                 while j < 16 {

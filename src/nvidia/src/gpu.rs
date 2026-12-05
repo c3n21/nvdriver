@@ -204,6 +204,7 @@ pub mod rom_validate;
 pub mod rtd3_pm;
 pub mod short_name;
 pub mod short_name_table;
+#[cfg(test)]
 pub mod short_name_vectors;
 pub mod sriov_vgpu;
 pub mod stage;
