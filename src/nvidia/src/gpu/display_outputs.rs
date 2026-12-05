@@ -5,7 +5,8 @@
 //! optionally pairing each display output with its physical connector entry from
 //! the DCB connector table.
 
-use super::display::DisplayProfile;
+use super::chip_arch::ArchFamily;
+use super::display::{display_channels::ctrl, DisplayProfile};
 use super::rom_dcb::{self, Dcb4xDeviceEntry, DcbConnectorEntry, DcbDeviceType};
 use nv_rs_abi::NvStatus;
 
@@ -191,6 +192,173 @@ impl BoardOutputs {
     }
 }
 
+/// One connector record after stock-style DCB connector classification and association.
+/// `location` is the normalized connector location, not the device path location.
+#[derive(Clone, Copy, Debug)]
+pub struct EvoConnector {
+    pub index: u32,
+    pub kind: u32,
+    pub location: u32,
+}
+
+/// One initialized physical display object backed by a DCB path. The path's
+/// ordinal and connector index are **not** RM display IDs.
+#[derive(Clone, Copy, Debug)]
+pub struct EvoOutput<'a> {
+    pub dcb_index: usize,
+    pub display_id: u32,
+    /// Value of the initialized DFP/CRT object field at +0xc0 in `_nv025654rm`.
+    pub rm_type: u32,
+    /// Object head compatibility intersected with the GPU routing mask.
+    pub head_mask: u32,
+    /// Consecutive connector records in the order stored on this object.
+    pub connectors: &'a [EvoConnector],
+}
+
+/// Borrowed, offline view of the initialized Pascal EVO NV0073 query inputs.
+/// The provider resolves `subDeviceInstance` and projects DCB paths into RM
+/// objects before calling this code. In particular, a raw `BoardOutputs` does
+/// not provide the HAL visibility mask, connector associations or head state.
+pub struct PascalEvoDcb<'a> {
+    pub board: &'a BoardOutputs,
+    pub outputs: &'a [EvoOutput<'a>],
+    pub supported_mask: u32,
+    pub connector_table_version: Option<u32>,
+    /// The ROM property queried by the connector handler is 0xc (internal eDP).
+    pub internal_edp: bool,
+    pub num_heads: u32,
+    pub available_head_mask: u32,
+    pub active_head_mask: u32,
+}
+
+impl PascalEvoDcb<'_> {
+    /// Returns `None` for unrelated controls or another display HAL. Does not
+    /// read hardware, probe HPD, or modify the display engine state.
+    #[inline(never)]
+    pub fn control(
+        &self,
+        family: ArchFamily,
+        display_ip: u32,
+        cmd: u32,
+        params: &mut [u8],
+    ) -> Option<NvStatus> {
+        use ctrl::*;
+
+        if family != ArchFamily::Pascal || display_ip & 0xffff_0000 != 0x0208_0000 {
+            return None;
+        }
+        let size = match cmd {
+            NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED
+            | NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS
+            | NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => 12,
+            NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => 8,
+            NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => 72,
+            _ => return None,
+        };
+        const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
+        if params.len() != size {
+            return Some(INVALID_ARGUMENT);
+        }
+        let arg = u32::from_le_bytes([params[4], params[5], params[6], params[7]]);
+        let head_range = 1u32
+            .checked_shl(self.num_heads)
+            .unwrap_or(0)
+            .wrapping_sub(1);
+        match cmd {
+            NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED => {
+                // _nv025654rm: HAL visibility mask, then mask of low-type objects.
+                let mut low_type = 0;
+                for output in self.outputs {
+                    if output.rm_type <= 0xe {
+                        low_type |= output.display_id;
+                    }
+                }
+                write_evo_word(params, 4, self.supported_mask);
+                write_evo_word(params, 8, self.supported_mask & low_type);
+            }
+            NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS => {
+                let count = if arg & 1 == 0 {
+                    self.num_heads
+                } else {
+                    DisplayProfile::count_heads(self.num_heads, self.active_head_mask, true)
+                };
+                write_evo_word(params, 8, count);
+            }
+            NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => {
+                write_evo_word(params, 4, self.available_head_mask & head_range);
+            }
+            NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => {
+                let Some(output) = self.lookup(arg).and_then(|o| self.board.get(o.dcb_index))
+                else {
+                    return Some(INVALID_ARGUMENT);
+                };
+                let kind = match output.device_type() {
+                    Some(DcbDeviceType::Crt) => 1,
+                    Some(DcbDeviceType::Tmds | DcbDeviceType::Dp) => 2,
+                    _ => 0,
+                };
+                write_evo_word(params, 8, kind);
+                if kind == 0 {
+                    return Some(INVALID_ARGUMENT);
+                }
+            }
+            NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => {
+                return Some(self.connector_data(arg, params));
+            }
+            _ => return None,
+        }
+        Some(NvStatus::OK)
+    }
+
+    fn lookup(&self, id: u32) -> Option<&EvoOutput<'_>> {
+        if !id.is_power_of_two() {
+            return None;
+        }
+        self.outputs.iter().find(|output| output.display_id == id)
+    }
+
+    #[inline(never)]
+    fn connector_data(&self, id: u32, params: &mut [u8]) -> NvStatus {
+        const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
+        if id & self.supported_mask == 0 {
+            return INVALID_ARGUMENT;
+        }
+        let Some(output) = self.lookup(id) else {
+            return INVALID_ARGUMENT;
+        };
+        if output.connectors.len() > 4 {
+            return INVALID_ARGUMENT;
+        }
+        write_evo_word(params, 8, 0);
+        write_evo_word(params, 12, output.head_mask);
+        if let Some(version) = self.connector_table_version {
+            write_evo_word(params, 8, 1);
+            write_evo_word(params, 68, version);
+            write_evo_word(params, 16, output.connectors.len() as u32);
+            for (i, connector) in output.connectors.iter().enumerate() {
+                let kind = if self.internal_edp && connector.kind == 0x71 {
+                    u32::MAX
+                } else {
+                    connector.kind
+                };
+                write_evo_word(params, 20 + i * 12, connector.index);
+                write_evo_word(params, 24 + i * 12, kind);
+                write_evo_word(params, 28 + i * 12, connector.location);
+            }
+        }
+        NvStatus::OK
+    }
+}
+
+#[inline(always)]
+fn write_evo_word(params: &mut [u8], offset: usize, word: u32) {
+    let [a, b, c, d] = word.to_le_bytes();
+    params[offset] = a;
+    params[offset + 1] = b;
+    params[offset + 2] = c;
+    params[offset + 3] = d;
+}
+
 /// Decodes the optional DCB 4.x connector table (`version`, `hdr_size`, `entry_count`, `entry_size`).
 fn parse_connector_table(
     image: &[u8],
@@ -228,8 +396,113 @@ fn parse_connector_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::chip_arch::ArchFamily;
-    use crate::gpu::display::DisplayProfile;
+
+    #[test]
+    fn gp106_evo_controls_use_initialized_dcb_and_head_state() {
+        let rom = make_dcb41_image(
+            &[(dcb_path(6, 9, 15, 0, 4), 0), (dcb_path(2, 9, 15, 0, 4), 0)],
+            &[0x46],
+        );
+        let board = BoardOutputs::enumerate(&rom, 0x40).unwrap();
+        let connectors = [EvoConnector {
+            index: 0,
+            kind: 0x46,
+            location: 0,
+        }];
+        let output = EvoOutput {
+            dcb_index: 0,
+            display_id: 0x400,
+            rm_type: 6,
+            head_mask: 0x5,
+            connectors: &connectors,
+        };
+        let evo = PascalEvoDcb {
+            board: &board,
+            outputs: &[
+                output,
+                EvoOutput {
+                    dcb_index: 1,
+                    display_id: 0x800,
+                    rm_type: 0xf,
+                    ..output
+                },
+            ],
+            supported_mask: 0xc10,
+            connector_table_version: Some(0x20),
+            internal_edp: false,
+            num_heads: 4,
+            available_head_mask: 0xd,
+            active_head_mask: 0x9,
+        };
+        let run = |cmd, buf: &mut [u8]| evo.control(ArchFamily::Pascal, 0x0208_0000, cmd, buf);
+        let word = |p: &[u8], off| u32::from_le_bytes(p[off..off + 4].try_into().unwrap());
+        let mut p = [0xa5; 12];
+        assert_eq!(run(0x730107, &mut p), Some(NvStatus::OK));
+        assert_eq!((word(&p, 4), word(&p, 8)), (0xc10, 0x400));
+        assert_eq!(run(0x730102, &mut p), Some(NvStatus::OK));
+        assert_eq!(word(&p, 8), 4);
+        p[4] = 1;
+        assert_eq!(run(0x730102, &mut p), Some(NvStatus::OK));
+        assert_eq!(word(&p, 8), 2);
+        assert_eq!(run(0x730287, &mut p[..8]), Some(NvStatus::OK));
+        assert_eq!(word(&p, 4), 0xd);
+        p[4..8].copy_from_slice(&0x400u32.to_le_bytes());
+        assert_eq!(run(0x730240, &mut p), Some(NvStatus::OK));
+        assert_eq!(word(&p, 8), 2);
+        let mut c = [0xa5; 72];
+        c[4..8].copy_from_slice(&0x400u32.to_le_bytes());
+        assert_eq!(run(0x730250, &mut c), Some(NvStatus::OK));
+        let words = [8, 12, 16, 20, 24, 28, 68].map(|off| word(&c, off));
+        assert_eq!(words, [1, 5, 1, 0, 0x46, 0, 0x20]);
+        assert_eq!(word(&c, 32), 0xa5a5a5a5);
+        c[4..8].copy_from_slice(&0x410u32.to_le_bytes());
+        let before = c;
+        assert_eq!(run(0x730250, &mut c), Some(NvStatus(0x1f)));
+        assert_eq!(c, before);
+        p[4..8].copy_from_slice(&0x10u32.to_le_bytes());
+        p[8..12].copy_from_slice(&0xa5a5a5a5u32.to_le_bytes());
+        assert_eq!(run(0x730240, &mut p), Some(NvStatus(0x1f)));
+        assert_eq!(word(&p, 8), 0xa5a5a5a5);
+        assert_eq!(run(0x730240, &mut p[..11]), Some(NvStatus(0x1f)));
+        assert_eq!(run(0x730108, &mut c), None);
+        assert_eq!(run(0x730245, &mut c), None);
+        assert_eq!(
+            evo.control(ArchFamily::Volta, 0x0208_0000, 0x730250, &mut c),
+            None
+        );
+        assert_eq!(
+            evo.control(ArchFamily::Pascal, 0x0207_0000, 0x730250, &mut c),
+            None
+        );
+    }
+
+    #[test]
+    #[ignore = "host-only; set GP106_DCB_ROM to a local VBIOS image"]
+    fn gp106_dcb_dump() {
+        extern crate std;
+        use crate::gpu::rom_dcb_factory::{legacy_offset, ImageView};
+
+        let path = std::env::var_os("GP106_DCB_ROM").expect("set GP106_DCB_ROM");
+        let rom = std::fs::read(path).expect("read VBIOS image");
+        let offset =
+            legacy_offset(ImageView::Bytes(&rom), ImageView::MissingObject).expect("locate DCB");
+        let board = BoardOutputs::enumerate(&rom, offset).expect("enumerate DCB 4.x");
+        std::println!(
+            "{} outputs, {} connectors",
+            board.output_count(),
+            board.connector_count()
+        );
+        for i in 0..board.output_count() {
+            let output = board.get(i).unwrap();
+            let path = output.entry;
+            std::println!(
+                "{i}: {:?} ({:#x}), location {}, I2C/AUX {}, heads {:#x}, OR {:#x}, connector {} type {:02x?}",
+                output.device_type(), path.dev_type, path.location, path.i2c_port,
+                path.head_mask, path.or_mask, path.connector_index,
+                output.connector.map(|c| c.connector_type),
+            );
+        }
+    }
 
     fn make_dcb41_image(entries: &[(u32, u32)], conn_entries: &[u32]) -> [u8; 512] {
         let mut img = [0u8; 512];
