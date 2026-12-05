@@ -2609,7 +2609,11 @@ impl ActiveAcrCycle {
             }
         }
         if let Some(baseline) = &self.pmu_baseline {
-            let status = pmu::verify_clock_state(aperture.guard, baseline);
+            let status = if self.firmware.chip == ChipId::Gp106 {
+                pmu::verify_clock_state_gp106(aperture.guard, baseline)
+            } else {
+                pmu::verify_clock_state(aperture.guard, baseline)
+            };
             unsafe {
                 nv_rs_bringup_note(
                     aperture.guard.pci_token(),
