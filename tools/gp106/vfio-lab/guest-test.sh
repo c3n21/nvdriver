@@ -76,6 +76,20 @@ trace)
     run baseline 600 gp106_baseline 2
     echo "MARK smi_after" >"$T/trace_marker"
     run smi_after 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
+    # Display (M9): a DP monitor is attached (2026-12-05). nvidia-drm with fbdev makes stock run
+    # the EVO core/head/SOR bring-up, DP AUX (DPCD/EDID) and link training on this board.
+    echo "MARK modeset" >"$T/trace_marker"
+    run modprobe_modeset 120 modprobe nvidia-modeset
+    run modprobe_drm 120 modprobe nvidia-drm modeset=1 fbdev=1
+    sleep 15
+    echo "MARK modeset_settled" >"$T/trace_marker"
+    for c in /sys/class/drm/card*-*; do
+        [ -e "$c/status" ] || continue
+        echo "$(basename "$c") status=$(cat "$c/status") enabled=$(cat "$c/enabled" 2>/dev/null) modes=$(head -n3 "$c/modes" 2>/dev/null | tr '\n' ' ')"
+        [ -s "$c/edid" ] && cp "$c/edid" "$R/edid-$(basename "$c").bin"
+    done >"$R/drm-connectors.txt" 2>&1
+    log "drm connectors: $(grep -c 'status=connected' "$R/drm-connectors.txt") connected"
+    run fbset 10 cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/name
     echo "MARK end" >"$T/trace_marker"
     echo nop >"$T/current_tracer"
     sleep 2

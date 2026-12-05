@@ -165,3 +165,5 @@ Each entry is written before the run and completed after it.
 - Scope: the disposable VFIO guest only (the host never loads the stock driver). Captures module load + PMU boot, nvidia-smi
   (PMGR power-monitor start, 0x2080a613) and a short CUDA load (memory P8 -> P0, SEQ scripts), with trace markers between
   phases. Lab-only guest kernel with CONFIG_MMIOTRACE (nixpkgs `linux` + MMIOTRACE=y).
+- 2026-12-05: the user attached a DisplayPort monitor to the GTX 1060. The `trace` arm adds a modeset phase
+  (nvidia-modeset, nvidia-drm modeset=1 fbdev=1, connectors/EDID saved) between the MARKs `modeset` and `modeset_settled`.

@@ -76,7 +76,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 ## Pending user decision
 
 - APPROVED by the user on 2026-12-05 ("Yes"): trace stock 580 inside the disposable VFIO guest (in-guest mmiotrace) to close T-M5B3 (PMGR load order) and T-M7A (board MCLK scripts). Lab: `trace` arm (tools/gp106/vfio-lab; lab-only guest kernel with CONFIG_MMIOTRACE, since no stock nixpkgs kernel has it), run with `LAB_TIMEOUT=2400 tools/gp106/vfio-lab/run.sh trace <label>`.
-- Monitor on the GTX 1060 for display testing (M9).
+- RESOLVED 2026-12-05: a monitor is attached to the GTX 1060 over DisplayPort. The stock trace now includes a modeset phase (nvidia-drm modeset=1 fbdev=1) to record stock's EVO/DP bring-up for M9.
 
 ## Queued
 
