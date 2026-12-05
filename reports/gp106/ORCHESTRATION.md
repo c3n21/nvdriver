@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2E item 2, rmmod; dispatch ctx_feee4ab36b2c; resumed 22:35) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2F WPR teardown at unload; dispatch ctx_81e05dd9425a) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-M5B3 retry, dispatch ctx_660bda474cd0, resumed 22:35) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -33,6 +33,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
 | 12-05 | T-M5B2 PMGR constructors + rich status | pi | REA | stopped at the gate again; reproduced stock a612 masks and a613 channel records under Unicorn (e872270e) | low |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
+| 12-05 | T-M2E rmmod root cause + #513 review | antigravity | analysis | done, correct (orchestrator confirmed 4c47003f/4c4701bf in 3 runs) | low |
 | 12-05 | T-M2D clock reporting + CUDA-path diffs | antigravity (no-long-commands) + orchestrator | REA + impl | merged 48d26906; on hardware mem clock = stock, core 1708.5 (VP boost), cuda_basic divergences 14 -> 8 | medium: test helpers/sizes and 1 type error fixed by the orchestrator; kernel build and gate passed first time |
 | 12-05 | T-M6B2 GP106 core-clock boost | antigravity (no-long-commands) + orchestrator validation/hardware | REA + impl | WORKS on hardware after 5 hardware rounds (e9d79f1c + orchestrator 1d9d1df1); fp32 3723 GFLOPS | high but productive: compile errors, GP107 domain indices, minimum_uv, GP107 lock precondition, missing fallback, PERF_BOOST GP107-only gate (found and fixed by orchestrator) |
 | 12-05 | T-M2C class list / ECC / 0x2080014b | antigravity (no-long-commands) + orchestrator validation | REA + impl | merged (9d1bc019); class list + ECC equal stock on hardware; 0x2080014b still differs | high: grew the control dispatcher frame to 1112 B (gate fail), 3 tests with a broken setup, 2 clippy items. All fixed by the orchestrator |
@@ -59,7 +60,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
-| T-M2E | Item 1 (8x 0x20801702) DONE by the orchestrator: a timing/interrupt-delivery difference, not a reply (reports/gp106/m2e-0x20801702.md). Item 2 rmmod 'in use' after CUDA (#491/#513): pending, goes to antigravity after its reset | antigravity | ctx_feee4ab36b2c, worktree gp106-m2e | waiting on quota |
+| T-M2E | DONE: 0x20801702 = CUDA wait loop (timing); rmmod 'in use' = deliberate fail-safe, because the WPR is not torn down at unload (4c47003f=1 in every run); PR #513 rejected with reasons (m2e-rea.md, merged 9790d47d) | antigravity | — | done |
+| T-M2F | GP106 WPR teardown at unload: REA of 580's ACR unload, fix nvdriver's unload_protection path | antigravity | ctx_81e05dd9425a, worktree gp106-m2e | dispatched 22:45 |
 
 ## Queued
 
