@@ -34,6 +34,19 @@ const RESOLVED: u16 = 1 << 15;
 type Variable = [u8; VBIOS_VARIABLE_BYTES];
 type Equation = [u8; VBIOS_EQUATION_BYTES];
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VfeVariable {
+    pub index: u8,
+    pub kind: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VfeEquation {
+    pub index: u8,
+    pub kind: u8,
+    pub var_index: u8,
+}
+
 pub struct ClockVfe<'a> {
     variables: &'a [Variable],
     equations: &'a [Equation],
@@ -70,11 +83,20 @@ fn table(rom: &[u8], address: usize) -> Result<&[u8], NvStatus> {
         .ok_or_else(invalid)
 }
 
+fn translate_pointer(raw: u32, (expansion_124c, base_1250): (u32, u32)) -> usize {
+    if raw > base_1250 {
+        raw.wrapping_add(expansion_124c) as usize
+    } else {
+        raw as usize
+    }
+}
+
 fn field_rows<const ROW_BYTES: usize>(
     rom: &[u8],
     address: u16,
+    pointers: (u32, u32),
 ) -> Result<&[[u8; ROW_BYTES]], NvStatus> {
-    let table = table(rom, usize::from(address))?;
+    let table = table(rom, translate_pointer(u32::from(address), pointers))?;
     let &[0x10, stride, count, ..] = table else {
         return Err(unsupported());
     };
@@ -120,6 +142,12 @@ fn branch_equations(equation: &Equation) -> Option<[u8; 2]> {
 
 impl<'a> ClockVfe<'a> {
     pub fn from_rom(rom: &'a [u8]) -> Result<Self, NvStatus> {
+        Self::from_rom_translated(rom, (0, 0))
+    }
+
+    /// [`Self::from_rom`] with 580's OBJVBIOS expansion-image pointer
+    /// translation (`(OBJVBIOS+124c, OBJVBIOS+1250)`).
+    pub fn from_rom_translated(rom: &'a [u8], pointers: (u32, u32)) -> Result<Self, NvStatus> {
         let bit = rom_bit::locate(rom, 0).map_err(|_| invalid())?;
         if bit.status != NvStatus::OK {
             return Err(bit.status);
@@ -130,7 +158,10 @@ impl<'a> ClockVfe<'a> {
             .ok_or_else(invalid)?
             .try_into()
             .map_err(|_| invalid())?;
-        let table = table(rom, u32::from_le_bytes(pointer) as usize)?;
+        let table = table(
+            rom,
+            translate_pointer(u32::from_le_bytes(pointer), pointers),
+        )?;
         let &[0x30, 7, 0x19, variables, 0x18, equations, polling_period_ms, ..] = table else {
             return Err(unsupported());
         };
@@ -165,10 +196,51 @@ impl<'a> ClockVfe<'a> {
         Ok(Self {
             variables,
             equations,
-            fields: field_rows(rom, u16::from_le_bytes([fields_lo, fields_hi]))?,
-            field_registers: field_rows(rom, u16::from_le_bytes([regs_lo, regs_hi]))?,
+            fields: field_rows(rom, u16::from_le_bytes([fields_lo, fields_hi]), pointers)?,
+            field_registers: field_rows(rom, u16::from_le_bytes([regs_lo, regs_hi]), pointers)?,
             polling_period_ms,
         })
+    }
+
+    pub fn variable_count(&self) -> usize {
+        self.variables.len()
+    }
+
+    pub fn equation_count(&self) -> usize {
+        self.equations.len()
+    }
+
+    pub fn active_equation_count(&self) -> usize {
+        self.equations
+            .iter()
+            .filter(|eq| equation_active(eq))
+            .count()
+    }
+
+    pub fn polling_period_ms(&self) -> u8 {
+        self.polling_period_ms
+    }
+
+    pub fn variables(&self) -> impl Iterator<Item = VfeVariable> + '_ {
+        self.variables
+            .iter()
+            .enumerate()
+            .map(|(index, row)| VfeVariable {
+                index: index as u8,
+                kind: row[0],
+            })
+    }
+
+    pub fn equations(&self) -> impl Iterator<Item = VfeEquation> + '_ {
+        self.equations
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| equation_active(row))
+            .map(|(index, row)| VfeEquation {
+                index: index as u8,
+                kind: row[0],
+                var_index: row[1],
+            })
     }
 
     pub(super) fn has_equation(&self, index: u8) -> bool {
@@ -473,5 +545,45 @@ mod tests {
         let programs = ClockPrograms::from_rom(&rom).unwrap();
         assert!(vfe.has_equation(9));
         assert_eq!(programs.validate_vfe(&vfe), Err(NvStatus::NOT_SUPPORTED));
+    }
+
+    #[test]
+    fn gp106_translated_vfe_9_variables() {
+        let mut rom = std::vec![0u8; 0x400];
+        rom[0..6].copy_from_slice(&[0xff, 0xb8, b'B', b'I', b'T', 0x00]);
+        rom[8] = 12;
+        rom[9] = 6;
+        rom[10] = 2;
+        let sum = rom[0..12].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        rom[11] = sum.wrapping_neg();
+        // Token 'P' v2 at 0x30, 'V' v1 at 0x90
+        rom[12..18].copy_from_slice(&[b'P', 2, 0x24, 0, 0x30, 0]);
+        rom[18..24].copy_from_slice(&[b'V', 1, 6, 0, 0x90, 0]);
+        // P+0x20 -> raw 0x104 (> 0x100), translated +0x100 -> 0x204
+        rom[0x50..0x54].copy_from_slice(&0x104u32.to_le_bytes());
+        // Virtual fields @ 0xa0, regs @ 0xc0
+        rom[0x90..0x92].copy_from_slice(&0xa0u16.to_le_bytes());
+        rom[0x92..0x94].copy_from_slice(&0xc0u16.to_le_bytes());
+        rom[0xa0..0xa3].copy_from_slice(&[0x10, 3, 0]);
+        rom[0xc0..0xc3].copy_from_slice(&[0x10, 13, 0]);
+
+        let vfe_tbl = 0x204;
+        rom[vfe_tbl..vfe_tbl + 7].copy_from_slice(&[0x30, 7, 0x19, 9, 0x18, 1, 200]);
+        for i in 0..9 {
+            let v = vfe_tbl + 7 + i * 0x19;
+            rom[v] = if i == 0 { FREQUENCY } else { TEMPERATURE };
+        }
+        let eq = vfe_tbl + 7 + 9 * 0x19;
+        rom[eq] = QUADRATIC;
+        rom[eq + 1] = 0;
+        rom[eq + 2] = INVALID_INDEX;
+        crate::gpu::rom_bit::relocate_test_bit_header(&mut rom);
+
+        assert!(ClockVfe::from_rom(&rom).is_err());
+        let vfe = ClockVfe::from_rom_translated(&rom, (0x100, 0x100)).unwrap();
+        assert_eq!(vfe.variable_count(), 9);
+        assert_eq!(vfe.equation_count(), 1);
+        assert_eq!(vfe.active_equation_count(), 1);
+        assert_eq!(vfe.polling_period_ms(), 200);
     }
 }

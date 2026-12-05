@@ -90,7 +90,7 @@ const EXPECTED_USAGE: [u8; HAL.len()] = [
     MASTER, SLAVE, MASTER, SLAVE, SLAVE, FIXED, FIXED, MASTER, SLAVE,
 ];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ClockDomain {
     pub index: u8,
     pub internal_id: u8,
@@ -117,6 +117,15 @@ fn write_u32(out: &mut [u8], offset: usize, value: u32) {
 impl<'a> ClockDomains<'a> {
     /// Parse the GP107 single-rail clock topology used by the legacy PMU.
     pub fn from_rom(rom: &'a [u8]) -> Result<Self, NvStatus> {
+        Self::from_rom_translated(rom, (0, 0))
+    }
+
+    /// [`Self::from_rom`] with 580's OBJVBIOS expansion-image pointer
+    /// translation (`(OBJVBIOS+124c, OBJVBIOS+1250)`).
+    pub fn from_rom_translated(
+        rom: &'a [u8],
+        (expansion_124c, base_1250): (u32, u32),
+    ) -> Result<Self, NvStatus> {
         let bit = rom_bit::locate(rom, 0).map_err(|_| invalid())?;
         if bit.status != NvStatus::OK {
             return Err(bit.status);
@@ -133,7 +142,11 @@ impl<'a> ClockDomains<'a> {
             .ok_or_else(invalid)?
             .try_into()
             .map_err(|_| invalid())?;
-        let address = u32::from_le_bytes(pointer) as usize;
+        let mut raw_address = u32::from_le_bytes(pointer);
+        if raw_address > base_1250 {
+            raw_address = raw_address.wrapping_add(expansion_124c);
+        }
+        let address = raw_address as usize;
         let table = rom
             .get(address..)
             .filter(|_| address != 0)
@@ -177,6 +190,14 @@ impl<'a> ClockDomains<'a> {
                     master_index: (usage == SLAVE).then_some(record[3] & 0x0f),
                 }
             })
+    }
+
+    pub fn count(&self) -> usize {
+        self.records.len()
+    }
+
+    pub fn sampling_period_ms(&self) -> u16 {
+        self.sampling_period_ms
     }
 
     pub fn programmable_mask(&self) -> u32 {
@@ -294,5 +315,49 @@ mod tests {
         for (offset, (actual, stock)) in output.into_iter().zip(capture).enumerate() {
             assert_eq!(actual, stock, "CLK class 0x01 offset {offset:#x}");
         }
+    }
+
+    #[test]
+    fn gp106_translated_clock_domains_parse() {
+        // Minimal ROM with BIT Clock v2 token pointing above base_1250=0x100,
+        // translated by expansion_124c=0x100 to offset 0x200.
+        let mut rom = std::vec![0u8; 0x300];
+        rom[0..6].copy_from_slice(&[0xff, 0xb8, b'B', b'I', b'T', 0x00]);
+        rom[8] = 12; // header size
+        rom[9] = 6; // token size
+        rom[10] = 1; // token count
+        let sum = rom[0..12].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        rom[11] = sum.wrapping_neg();
+        // Token 'C' v2, size 12, ptr 0x20
+        rom[12..18].copy_from_slice(&[b'C', 2, 12, 0, 0x20, 0]);
+        // Clock token +0x08 -> raw ptr 0x104 (> 0x100), translated +0x100 -> 0x204
+        rom[0x28..0x2c].copy_from_slice(&0x104u32.to_le_bytes());
+
+        let tbl = 0x204;
+        rom[tbl..tbl + 7].copy_from_slice(&[0x10, 7, 9, 9, 2, 0xe8, 0x03]);
+        let records: [[u8; 9]; 9] = [
+            [1, 0x0c, 0x0c, 0x70, 0xfe, 0x60, 0x09, 0x11, 0],
+            [2, 0x19, 0x19, 0, 0, 0, 0, 0x22, 0],
+            [1, 0x07, 0x0b, 0x18, 0xfc, 0xe8, 0x03, 0x33, 0],
+            [2, 0x1a, 0x1a, 0, 0, 0, 0, 0x44, 0],
+            [2, 0x0d, 0x13, 0x07, 0, 0, 0, 0x55, 0],
+            [0, 0xff, 0xff, 0x58, 0x02, 0, 0, 0xff, 0],
+            [0, 0xff, 0xff, 0x1c, 0x02, 0, 0, 0xff, 0],
+            [1, 0x00, 0x06, 0, 0, 0, 0, 0x66, 0],
+            [2, 0x14, 0x18, 0x02, 0, 0, 0, 0, 0],
+        ];
+        for (i, rec) in records.iter().enumerate() {
+            rom[tbl + 7 + i * 9..tbl + 7 + (i + 1) * 9].copy_from_slice(rec);
+        }
+        crate::gpu::rom_bit::relocate_test_bit_header(&mut rom);
+
+        assert_eq!(
+            ClockDomains::from_rom(&rom).err(),
+            Some(NvStatus::NOT_SUPPORTED)
+        );
+        let domains = ClockDomains::from_rom_translated(&rom, (0x100, 0x100)).unwrap();
+        assert_eq!(domains.count(), 9);
+        assert_eq!(domains.sampling_period_ms(), 1000);
+        assert_eq!(domains.programmable_mask(), 0x19f);
     }
 }

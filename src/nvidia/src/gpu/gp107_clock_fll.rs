@@ -76,6 +76,254 @@ fn write(out: &mut [u8], offset: usize, bytes: &[u8]) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FllEntry {
+    pub index: u8,
+    pub id: u8,
+    pub domain_index: u8,
+    pub domain_api_mask: u32,
+    pub fll_type: u8,
+    pub vin_idx_logic: u8,
+    pub vin_idx_sram: u8,
+    pub input_divider: u8,
+    pub dvco_1x: bool,
+    pub reference_mhz: u16,
+    pub min_freq_vfe_idx: u8,
+    pub freq_ctrl_idx: u8,
+    pub lut_step_mhz: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FllTableFormat {
+    /// GP107 `C+0x10` v1.0 (requires `record[8] == 0`).
+    GP107,
+    /// GP106 `C+0x10` v1.0 (permits `record[8] == 0xff` unused byte).
+    GP106,
+}
+
+pub struct ClockFlls<'a> {
+    records: &'a [u8],
+    stride: usize,
+    domain_api_masks: [u32; 9],
+}
+
+fn table_v10_translated<'a>(
+    rom: &'a [u8],
+    clock: &[u8],
+    pointer: usize,
+    min_header: usize,
+    min_record: usize,
+    (expansion_124c, base_1250): (u32, u32),
+) -> Result<(&'a [u8], &'a [u8], usize), NvStatus> {
+    let mut raw_address = u32::from_le_bytes(
+        clock
+            .get(pointer..pointer + 4)
+            .ok_or(NvStatus::INVALID_ARGUMENT)?
+            .try_into()
+            .map_err(|_| NvStatus::INVALID_ARGUMENT)?,
+    );
+    if raw_address > base_1250 {
+        raw_address = raw_address.wrapping_add(expansion_124c);
+    }
+    let address = raw_address as usize;
+    let data = rom
+        .get(address..)
+        .filter(|_| address != 0)
+        .ok_or(NvStatus::INVALID_ARGUMENT)?;
+    let &[0x10, header, stride, count, ..] = data else {
+        return Err(NvStatus::NOT_SUPPORTED);
+    };
+    let (header, stride, count) = (usize::from(header), usize::from(stride), usize::from(count));
+    if header < min_header || stride < min_record || count == 0 || count > 32 {
+        return Err(NvStatus::INVALID_ARGUMENT);
+    }
+    let end = header + stride * count;
+    Ok((
+        data.get(..header).ok_or(NvStatus::INVALID_ARGUMENT)?,
+        data.get(header..end).ok_or(NvStatus::INVALID_ARGUMENT)?,
+        stride,
+    ))
+}
+
+impl<'a> ClockFlls<'a> {
+    pub fn from_rom(rom: &'a [u8], domains: &ClockDomains<'_>) -> Result<Self, NvStatus> {
+        Self::from_rom_translated(rom, domains, (0, 0), FllTableFormat::GP107)
+    }
+
+    /// [`Self::from_rom`] with 580's OBJVBIOS expansion-image pointer
+    /// translation (`(OBJVBIOS+124c, OBJVBIOS+1250)`) and explicit format.
+    pub fn from_rom_translated(
+        rom: &'a [u8],
+        domains: &ClockDomains<'_>,
+        pointers: (u32, u32),
+        format: FllTableFormat,
+    ) -> Result<Self, NvStatus> {
+        let bit = rom_bit::locate(rom, 0).map_err(|_| NvStatus::INVALID_ARGUMENT)?;
+        if bit.status != NvStatus::OK {
+            return Err(bit.status);
+        }
+        let clock = gp107_voltage::token_v2(rom, bit.offset, rom_bit::BitTokenId::Clock)?;
+        let (header, records, stride) = table_v10_translated(rom, clock, 0x10, 6, 15, pointers)?;
+        if header.len() != 6 || stride != 15 || header[4..6] != [0, 0] {
+            return Err(NvStatus::NOT_SUPPORTED);
+        }
+        let mut domain_api_masks = [0u32; 9];
+        for d in domains.domains() {
+            if let Some(slot) = domain_api_masks.get_mut(usize::from(d.index)) {
+                *slot = d.api_mask;
+            }
+        }
+        let mut mask = 0u32;
+        let mut controller_ids = 0u32;
+        for (index, record) in records.chunks_exact(stride).enumerate() {
+            if record[0] == 0 {
+                continue;
+            }
+            let valid_byte8 = match format {
+                FllTableFormat::GP107 => record[8] == 0,
+                FllTableFormat::GP106 => record[8] == 0 || record[8] == u8::MAX,
+            };
+            if record[0] != 1
+                || record[5] == u8::MAX
+                || record[6] == u8::MAX
+                || record[7] & 0x1f == 0
+                || !valid_byte8
+                || record[11..13] == [0, 0]
+            {
+                return Err(NvStatus::NOT_SUPPORTED);
+            }
+            let domain_index = record[1] & 0x1f;
+            // These are the GP106/GP107 GPC2CLK, XBAR2CLK and SYS2CLK FLLs.
+            if !matches!(domain_index, 0 | 1 | 3) {
+                return Err(NvStatus::NOT_SUPPORTED);
+            }
+            if domain_api_masks
+                .get(usize::from(domain_index))
+                .copied()
+                .unwrap_or(0)
+                == 0
+            {
+                return Err(NvStatus::INVALID_ARGUMENT);
+            }
+            let id_bit = 1u32
+                .checked_shl(u32::from(record[2]))
+                .filter(|id| controller_ids & id == 0)
+                .ok_or(NvStatus::INVALID_ARGUMENT)?;
+            controller_ids |= id_bit;
+            mask |= 1 << index;
+        }
+        if mask == 0 {
+            return Err(NvStatus::NOT_SUPPORTED);
+        }
+        Ok(Self {
+            records,
+            stride,
+            domain_api_masks,
+        })
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = FllEntry> + '_ {
+        self.records
+            .chunks_exact(self.stride)
+            .enumerate()
+            .filter(|(_, record)| record[0] != 0)
+            .map(|(index, record)| {
+                let domain_index = record[1] & 0x1f;
+                FllEntry {
+                    index: index as u8,
+                    id: record[2],
+                    domain_index,
+                    domain_api_mask: self.domain_api_masks[usize::from(domain_index)],
+                    fll_type: record[3] & 3,
+                    vin_idx_logic: record[5],
+                    vin_idx_sram: record[6],
+                    input_divider: record[7] & 0x1f,
+                    dvco_1x: ((record[7] >> 5) & 1) != 0,
+                    reference_mhz: u16::from_le_bytes([record[11], record[12]]),
+                    min_freq_vfe_idx: record[9],
+                    freq_ctrl_idx: record[10],
+                    lut_step_mhz: u16::from_le_bytes([record[13], record[14]]),
+                }
+            })
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.entries().count()
+    }
+
+    pub fn entry_by_id(&self, id: u8) -> Option<FllEntry> {
+        self.entries().find(|entry| entry.id == id)
+    }
+
+    pub fn serialize_group_to(&self, out: &mut [u8]) -> Result<(), NvStatus> {
+        if out.len() != GROUP_BYTES {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        let zero = core::hint::black_box(0);
+        for byte in out.iter_mut() {
+            *byte = core::hint::black_box(zero);
+        }
+        let mut mask = 0u32;
+        let mut masters = 0u32;
+        let mut dvco_1x = 0u32;
+        let mut domain_master = [u8::MAX; 32];
+        let mut broadcast = [0u32; 32];
+        for (index, record) in self.records.chunks_exact(self.stride).enumerate() {
+            if record[0] == 0 {
+                continue;
+            }
+            let domain_index = record[1] & 0x1f;
+            let domain_api_mask = self.domain_api_masks[usize::from(domain_index)];
+            let bit = 1 << index;
+            mask |= bit;
+            let master = &mut domain_master[usize::from(domain_index)];
+            if *master == u8::MAX {
+                *master = index as u8;
+                masters |= bit;
+            }
+            broadcast[usize::from(*master)] |= bit;
+
+            let base = HEADER_BYTES + index * RECORD_BYTES;
+            let row = &mut out[base..base + RECORD_BYTES];
+            row[0] = 1;
+            row[4] = record[2];
+            row[5] = record[7] & 0x1f;
+            row[6] = record[5];
+            row[7] = record[6];
+            write(row, 0xa, &record[11..13]);
+            row[0xc] = 1;
+            write(row, 0x10, &domain_api_mask.to_le_bytes());
+            row[0x14] = record[3] & 3;
+            row[0x16] = (record[3] >> 2) & 0xf;
+            row[0x1c] = 1; // Fixed-frequency regime until firmware activation.
+            write(row, 0x1e, &record[13..15]);
+            row[0x20] = record[9];
+            row[0x22] = record[10];
+            row[0x23] = (record[7] >> 5) & 1;
+            row[0x24] = 1;
+            dvco_1x |= u32::from(row[0x23]) << index;
+        }
+        for (index, attached) in broadcast.into_iter().enumerate() {
+            if attached != 0 {
+                write(
+                    out,
+                    HEADER_BYTES + index * RECORD_BYTES + 0x28,
+                    &attached.to_le_bytes(),
+                );
+            }
+        }
+        write_boardobjgrp_e32_header(out, 4, (32 - mask.leading_zeros()) as u8, mask);
+        out[1] = 1;
+        write(out, 0xc, &masters.to_le_bytes());
+        write(out, 0x10, &LUT_STEP_UV.to_le_bytes());
+        write(out, 0x14, &LUT_MIN_UV.to_le_bytes());
+        out[0x18] = LUT_POINTS;
+        write(out, 0x1c, &mask.to_le_bytes());
+        write(out, 0x20, &dvco_1x.to_le_bytes());
+        Ok(())
+    }
+}
+
 /// Serialize the Pascal FLL controller table. Two GPCs share their
 /// LUT through the first matching controller in the domain.
 pub fn serialize_group(
@@ -83,105 +331,22 @@ pub fn serialize_group(
     domains: &ClockDomains<'_>,
     out: &mut [u8],
 ) -> Result<(), NvStatus> {
+    serialize_group_translated(rom, domains, (0, 0), FllTableFormat::GP107, out)
+}
+
+/// [`serialize_group`] with 580's OBJVBIOS expansion-image pointer
+/// translation (`(OBJVBIOS+124c, OBJVBIOS+1250)`).
+pub fn serialize_group_translated(
+    rom: &[u8],
+    domains: &ClockDomains<'_>,
+    pointers: (u32, u32),
+    format: FllTableFormat,
+    out: &mut [u8],
+) -> Result<(), NvStatus> {
     if out.len() != GROUP_BYTES {
         return Err(NvStatus::INVALID_ARGUMENT);
     }
-    let bit = rom_bit::locate(rom, 0).map_err(|_| NvStatus::INVALID_ARGUMENT)?;
-    if bit.status != NvStatus::OK {
-        return Err(bit.status);
-    }
-    let clock = gp107_voltage::token_v2(rom, bit.offset, rom_bit::BitTokenId::Clock)?;
-    let (header, records, stride) = gp107_voltage::table_v10(rom, clock, 0x10, 6, 15)?;
-    if header.len() != 6 || stride != 15 || header[4..6] != [0, 0] {
-        return Err(NvStatus::NOT_SUPPORTED);
-    }
-    let zero = core::hint::black_box(0);
-    for byte in out.iter_mut() {
-        *byte = core::hint::black_box(zero);
-    }
-    let mut mask = 0u32;
-    let mut masters = 0u32;
-    let mut dvco_1x = 0u32;
-    let mut controller_ids = 0u32;
-    let mut domain_master = [u8::MAX; 32];
-    let mut broadcast = [0u32; 32];
-    for (index, record) in records.chunks_exact(stride).enumerate() {
-        if record[0] == 0 {
-            continue;
-        }
-        if record[0] != 1
-            || record[5] == u8::MAX
-            || record[6] == u8::MAX
-            || record[7] & 0x1f == 0
-            || record[8] != 0
-            || record[11..13] == [0, 0]
-        {
-            return Err(NvStatus::NOT_SUPPORTED);
-        }
-        let domain_index = record[1] & 0x1f;
-        // These are the GP107 GPC2CLK, XBAR2CLK and SYS2CLK FLLs.
-        if !matches!(domain_index, 0 | 1 | 3) {
-            return Err(NvStatus::NOT_SUPPORTED);
-        }
-        let domain = domains
-            .domains()
-            .find(|d| d.index == domain_index)
-            .ok_or(NvStatus::INVALID_ARGUMENT)?;
-        let id_bit = 1u32
-            .checked_shl(u32::from(record[2]))
-            .filter(|id| controller_ids & id == 0)
-            .ok_or(NvStatus::INVALID_ARGUMENT)?;
-        controller_ids |= id_bit;
-        let bit = 1 << index;
-        mask |= bit;
-        let master = &mut domain_master[usize::from(domain_index)];
-        if *master == u8::MAX {
-            *master = index as u8;
-            masters |= bit;
-        }
-        broadcast[usize::from(*master)] |= bit;
-
-        let base = HEADER_BYTES + index * RECORD_BYTES;
-        let row = &mut out[base..base + RECORD_BYTES];
-        row[0] = 1;
-        row[4] = record[2];
-        row[5] = record[7] & 0x1f;
-        row[6] = record[5];
-        row[7] = record[6];
-        write(row, 0xa, &record[11..13]);
-        row[0xc] = 1;
-        write(row, 0x10, &domain.api_mask.to_le_bytes());
-        row[0x14] = record[3] & 3;
-        row[0x16] = (record[3] >> 2) & 0xf;
-        row[0x1c] = 1; // Fixed-frequency regime until firmware activation.
-        write(row, 0x1e, &record[13..15]);
-        row[0x20] = record[9];
-        row[0x22] = record[10];
-        row[0x23] = (record[7] >> 5) & 1;
-        row[0x24] = 1;
-        dvco_1x |= u32::from(row[0x23]) << index;
-    }
-    if mask == 0 {
-        return Err(NvStatus::NOT_SUPPORTED);
-    }
-    for (index, attached) in broadcast.into_iter().enumerate() {
-        if attached != 0 {
-            write(
-                out,
-                HEADER_BYTES + index * RECORD_BYTES + 0x28,
-                &attached.to_le_bytes(),
-            );
-        }
-    }
-    write_boardobjgrp_e32_header(out, 4, (32 - mask.leading_zeros()) as u8, mask);
-    out[1] = 1;
-    write(out, 0xc, &masters.to_le_bytes());
-    write(out, 0x10, &LUT_STEP_UV.to_le_bytes());
-    write(out, 0x14, &LUT_MIN_UV.to_le_bytes());
-    out[0x18] = LUT_POINTS;
-    write(out, 0x1c, &mask.to_le_bytes());
-    write(out, 0x20, &dvco_1x.to_le_bytes());
-    Ok(())
+    ClockFlls::from_rom_translated(rom, domains, pointers, format)?.serialize_group_to(out)
 }
 
 #[cfg(test)]
@@ -243,5 +408,79 @@ mod tests {
             let scale = frequency_scale(&actual, mask, Some(id)).unwrap();
             assert_eq!(scale.coefficient_mhz(coefficient), mhz);
         }
+    }
+
+    #[test]
+    fn gp106_translated_fll_entries_and_405mhz_ref() {
+        let mut rom = std::vec![0u8; 0x380];
+        rom[0..6].copy_from_slice(&[0xff, 0xb8, b'B', b'I', b'T', 0x00]);
+        rom[8] = 12;
+        rom[9] = 6;
+        rom[10] = 1;
+        let sum = rom[0..12].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+        rom[11] = sum.wrapping_neg();
+        rom[12..18].copy_from_slice(&[b'C', 2, 0x18, 0, 0x20, 0]);
+        // C+0x08 domains at 0x50 (below base_1250=0x100)
+        rom[0x28..0x2c].copy_from_slice(&0x50u32.to_le_bytes());
+        // C+0x10 FLL at raw 0x110 (> 0x100), translated +0x100 -> 0x210
+        rom[0x30..0x34].copy_from_slice(&0x110u32.to_le_bytes());
+
+        rom[0x50..0x57].copy_from_slice(&[0x10, 7, 9, 9, 2, 0xe8, 0x03]);
+        let domain_records: [[u8; 9]; 9] = [
+            [1, 0x0c, 0x0c, 0, 0, 0, 0, 0x11, 0],
+            [2, 0x19, 0x19, 0, 0, 0, 0, 0x22, 0],
+            [1, 0x07, 0x0b, 0, 0, 0, 0, 0x33, 0],
+            [2, 0x1a, 0x1a, 0, 0, 0, 0, 0x44, 0],
+            [2, 0x0d, 0x13, 0x07, 0, 0, 0, 0x55, 0],
+            [0, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0],
+            [0, 0xff, 0xff, 0, 0, 0, 0, 0xff, 0],
+            [1, 0x00, 0x06, 0, 0, 0, 0, 0x66, 0],
+            [2, 0x14, 0x18, 0x02, 0, 0, 0, 0, 0],
+        ];
+        for (i, rec) in domain_records.iter().enumerate() {
+            rom[0x57 + i * 9..0x57 + (i + 1) * 9].copy_from_slice(rec);
+        }
+
+        let fll_tbl = 0x210;
+        rom[fll_tbl..fll_tbl + 6].copy_from_slice(&[0x10, 6, 15, 5, 0, 0]);
+        let fll_records: [[u8; 15]; 5] = [
+            [
+                1, 0, 3, 0x29, 0, 0, 2, 0xf0, 0, 5, 0xff, 0x95, 0x01, 0x2a, 0x03,
+            ],
+            [
+                1, 0, 4, 0x29, 0, 1, 2, 0xf0, 0, 5, 0xff, 0x95, 0x01, 0x2a, 0x03,
+            ],
+            [
+                1, 3, 0, 0x29, 0, 3, 2, 0xf0, 0, 5, 0xff, 0x95, 0x01, 0x2a, 0x03,
+            ],
+            [
+                1, 1, 2, 0x29, 0, 3, 2, 0xf0, 0, 5, 0xff, 0x95, 0x01, 0x2a, 0x03,
+            ],
+            [
+                0, 0, 0xff, 0, 0, 0xff, 0xff, 0xe0, 0, 0xff, 0xff, 0, 0, 0, 0,
+            ],
+        ];
+        for (i, rec) in fll_records.iter().enumerate() {
+            rom[fll_tbl + 6 + i * 15..fll_tbl + 6 + (i + 1) * 15].copy_from_slice(rec);
+        }
+        crate::gpu::rom_bit::relocate_test_bit_header(&mut rom);
+
+        let domains = ClockDomains::from_rom_translated(&rom, (0x100, 0x100)).unwrap();
+        assert!(ClockFlls::from_rom(&rom, &domains).is_err());
+        let flls =
+            ClockFlls::from_rom_translated(&rom, &domains, (0x100, 0x100), FllTableFormat::GP106)
+                .unwrap();
+        assert_eq!(flls.active_count(), 4);
+        let ids: std::vec::Vec<u8> = flls.entries().map(|e| e.id).collect();
+        assert_eq!(ids, std::vec![3, 4, 0, 2]);
+        for entry in flls.entries() {
+            assert_eq!(entry.reference_mhz, 405);
+            assert_eq!(entry.input_divider, 16);
+            assert!(entry.dvco_1x);
+        }
+        let mut group = std::vec![0u8; GROUP_BYTES];
+        flls.serialize_group_to(&mut group).unwrap();
+        let scale = frequency_scale(&group, 0x1000, Some(3)).unwrap();
+        assert_eq!(scale.coefficient_mhz(96), 2430);
     }
 }
