@@ -156,8 +156,7 @@ fn set_4a8<B: RegisterIo>(
     }
     let selected = enabled || predicate_430(p, s) || !p.platform_55;
     // +0x728=_nv017074 always precedes the 0x88150 update.
-    rmw(io, 0x8b980, 0xff0000, if selected { 0 } else { 0x20000 })?;
-    rmw(io, 0x88150, 0x100, if selected { 0x100 } else { 0 })
+    crate::gpu::xp_link::apply_control_100(io, selected)
 }
 /// Execute all parent control flow. Backend-required children must be implemented
 /// to complete it. Checked register faults stop with earlier state/writes retained;
@@ -283,7 +282,7 @@ fn set_4a0<B: RegisterIo>(
         return Ok(());
     }
     let selected = enabled || predicate_424(p, s);
-    rmw(io, 0x88150, 0x80, if selected { 0x80 } else { 0 })
+    crate::gpu::xp_link::apply_control_80(io, selected)
 }
 #[path = "gv100_access.rs"]
 pub mod access;

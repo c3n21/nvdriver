@@ -212,6 +212,7 @@ pub mod video_falcon;
 pub mod vrr_gsync;
 pub mod wpr_blob;
 pub mod wpr_shadow;
+pub mod xp_link;
 
 /// Exact original _nv006055 runtime-to-HAL selector. Callers must select the
 /// actual virtualization/firmware policy; PF monolithic is not a global default.
