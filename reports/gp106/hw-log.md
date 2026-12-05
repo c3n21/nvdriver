@@ -137,3 +137,13 @@ Each entry is written before the run and completed after it.
 - **Outcome [HW-own] (20261205-150835):** host clean. verify_clock_state_gp106 now passes (no 01b6). Failing check: 01f8=0x02300001,
   the GP107 "FLL lock enabled" precondition on FLL id 3 (GPC0), whose control reads 0x1. After the clean failure the GPU still
   did not register (no fallback to the non-boost runtime). Sent back: REA of 580's GP106 NAFLL state precondition + clean fallback.
+- Attempt 4 (e9d79f1c): GP106 NAFLL bit-0 check, clean fallback:
+- **Outcome [HW-own] (20261205-151547):** host clean. The boost runtime ARMED on GP106 (01f3=1, guard armed), golden OK, CUDA
+  verified, nvidia-smi OK, 43 C. Clocks did not rise (fp32 1510): CUDA's PERF_BOOST 0x2080200a was refused by
+  gp107_cuda_boost (GP107-only gate), so no demand reached the runtime. Fixed by routing GP106 too (orchestrator).
+- Attempt 5 (1d9d1df1): PERF_BOOST routed to the GP106 runtime:
+- **Outcome [HW-own] (20261205-151837): CORE-CLOCK BOOST WORKS.** Host clean (taint unchanged, host_after=ok). PMU uploads +
+  VFE (0197..019e), operating point 01f1=3,012,000 kHz GPC2CLK (1506 MHz core) / 01f2=762 mV, guard armed (01f3=1), golden OK.
+  CUDA verified: fp32 3723.3 GFLOPS (2.47x boot clocks; 77.5 % of stock 4803.7), h2d/d2h 11.16/8.91 GB/s (Gen3),
+  kernel_copy 16.42 GB/s (MCLK at P8 by design), 43 C. CUDA-reported clock_khz 1582000 is still a placeholder (NVML clocks).
+  Remaining gap to stock fp32: target is the VBIOS VPState base boost point 1506 MHz vs stock Boost 3.0 peak 1809.5 MHz.

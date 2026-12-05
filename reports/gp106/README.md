@@ -116,7 +116,7 @@ GTX 1060 6GB 10de:1c03, subsystem 1458:3716 (Gigabyte). PCIe link 8 GT/s x16 as 
 | M3 | PCIe | **done (opt-in)** [HW-own]: 580 XP speed-change sequence (REA + Unicorn oracle) trains Gen1 -> Gen3 x16; H2D/D2H 9.8/9.0 GB/s vs stock 6.1/8.0 (`pascal_link_train=3`, default off) | Gen1-at-idle needs P-state gen switching (M6); decide default-on |
 | M4 | Signed PMU on GP106 | **in progress** (offline): GP106 PMU/ACR images from the 580 package, gap analysis of the GP107 signed-PMU path | PMU boot + telemetry behind an opt-in parameter, then hardware run |
 | M5 | Thermal/fan | not started | Parse GP106 VBIOS thermal/fan tables. Thermal guard needs a per-chip check (gp102-power-reuse.md risk 1) |
-| M6 | Boost 3.0 | not started | Port #530 policy with GP106 limits from VBIOS only |
+| M6 | Core-clock boost | **first slice works (opt-in)** [HW-own 2026-12-05]: `gp106_boost=1` raises core to the VBIOS boost point (1506 MHz) through 580's PMU sequence; fp32 3723 GFLOPS = 77.5 % of stock; thermal guard armed (VBIOS-identity gated) | Boost 3.0 to stock's 1809.5 MHz needs a power controller (board power, M5B3); NVML clock reporting |
 | M7 | GDDR5 MCLK | not started, highest risk | Research nvgpu `gp106/mclk_gp106.c` + Nouveau ramgp100 for GDDR5. Leave P8 until there is evidence |
 | M8–M10 | Performance, graphics, daily-driver | not started | — |
 
