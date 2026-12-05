@@ -2567,6 +2567,19 @@ pub enum CeState {
 /// Bytes and words of the GPU object that no routine of this driver produces. The values a
 /// GV100 has after the original's constructors are the defaults (all zero); the oracle
 /// varies each to pin the handler logic.
+
+/// `_nv057872rm` +0x706..+0x82c on a physical GPU: the VBIOS ECC gate is clear and neither
+/// GPU+0x90e (`simulation[3]`) nor GPU+0x4de2 (`simulation[4]`) is set, so ECC status is
+/// NV_ERR_NOT_SUPPORTED. Kept out of line so the control dispatcher's frame stays within the
+/// kernel stack limit.
+#[inline(never)]
+fn ecc_status_vbios_gate_closed(props: &GpuProps) -> bool {
+    !props.is_virtual
+        && props.vbios_ecc_capable == Some(false)
+        && !props.simulation[3]
+        && !props.simulation[4]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuProps {
     /// GPU+0xe00 (IS_VIRTUAL).
@@ -7965,11 +7978,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 // OBJVBIOS+0x53c clear, it tests GPU+0x90e (`simulation[3]`) then GPU+0x4de2
                 // (`simulation[4]`); with both clear it returns NV_ERR_NOT_SUPPORTED (0x56),
                 // with either set it leaves the gate [D].
-                if !gpu.props.is_virtual
-                    && gpu.props.vbios_ecc_capable == Some(false)
-                    && !gpu.props.simulation[3]
-                    && !gpu.props.simulation[4]
-                {
+                if ecc_status_vbios_gate_closed(&gpu.props) {
                     return status::NOT_SUPPORTED;
                 }
                 if gpu.ecc_enabled && params.len() >= 0xf4 {
@@ -8520,15 +8529,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     let arch = gpu.arch();
                     let list_ptr = u64::from(get(params, 8)) | (u64::from(get(params, 12)) << 32);
                     if list_ptr == 0 {
-                        let mut count = 0u32;
-                        let mut prev = 0u32;
-                        for (cls, _) in class_db::records_for_arch(arch, stage) {
-                            if cls != prev {
-                                count += 1;
-                                prev = cls;
-                            }
-                        }
-                        put(params, 0, count);
+                        put(params, 0, class_db::class_count_for_arch(arch, stage));
                         status::OK
                     } else {
                         let cap = get(params, 0);

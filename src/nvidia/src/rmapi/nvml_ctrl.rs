@@ -318,6 +318,7 @@ pub fn gpu_inforom_image_version(params: &mut [u8]) -> NvStatus {
 /// (`inforom+0x1f78`) or directory (`inforom+0x660`); if absent, it returns
 /// `NV_ERR_OBJECT_NOT_FOUND` (`0x57`) [D].
 #[inline(never)]
+#[inline(never)]
 pub fn gpu_inforom_object_version_from_list(
     objects: &[([u8; 3], u8, u8)],
     params: &mut [u8],

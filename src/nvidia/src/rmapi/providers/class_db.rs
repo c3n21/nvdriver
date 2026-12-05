@@ -175,6 +175,22 @@ pub fn class_list(stage: Stage, capacity: u32, list: &mut [u8]) -> Result<u32, N
     class_list_for_arch([0x140, 0, 0], stage, capacity, list)
 }
 
+/// Number of distinct adjacent classes [`records_for_arch`] yields (the class-list size
+/// query). Out of line so its iterator state does not sit in the control dispatcher's frame.
+#[inline(never)]
+pub fn class_count_for_arch(arch: [u32; 3], stage: Stage) -> u32 {
+    let mut count = 0u32;
+    let mut prev = 0u32;
+    for (class, _) in records_for_arch(arch, stage) {
+        if class != prev {
+            count += 1;
+            prev = class;
+        }
+    }
+    count
+}
+
+#[inline(never)]
 pub fn class_list_for_arch(
     arch: [u32; 3],
     stage: Stage,

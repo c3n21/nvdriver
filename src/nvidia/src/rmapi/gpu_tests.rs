@@ -8635,36 +8635,21 @@ fn subdevice_ctrl_for_facts(
     gpu.facts = Some(facts);
     let mut node = Box::new(Node::new());
     node.gpus.add(gpu).unwrap();
-    node.gpus.open(0).unwrap();
+    node.gpu_open(0).unwrap();
 
-    let who = caller(1, true, 1);
-    let alloc = |node: &mut Node, parent: u32, class: u32, p: &[u8]| -> (u32, u32) {
-        let mut req = [0u8; 0x30];
-        req[0..4].copy_from_slice(&parent.to_le_bytes());
-        req[4..8].copy_from_slice(&parent.to_le_bytes());
-        req[12..16].copy_from_slice(&class.to_le_bytes());
-        if !p.is_empty() {
-            req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
-            req[24..28].copy_from_slice(&(p.len() as u32).to_le_bytes());
-        }
-        let call = Call {
-            caller: who,
-            escape: escape::RM_ALLOC,
-            control_node: true,
-        };
-        let mut vec = p.to_vec();
-        let (rc, top) = escape_call(node, &call, &req, &mut vec);
-        assert_eq!(rc, 0);
-        (word(&top, 40), word(&top, 8))
-    };
-    let (res, h_client) = alloc(&mut node, 0, 0x41, &[]);
-    assert_eq!(res, 0);
-    let mut dev_p = [0u8; 0x28];
-    dev_p[0..4].copy_from_slice(&0u32.to_le_bytes());
-    let (res, h_dev) = alloc(&mut node, h_client, CLASS_DEVICE, &dev_p);
-    assert_eq!(res, 0);
-    let (res, h_sub) = alloc(&mut node, h_dev, CLASS_SUBDEVICE, &[0u8; 4]);
-    assert_eq!(res, 0);
+    // Same setup as the other subdevice-control tests: root client, device, subdevice.
+    let who = caller(0, false, 1);
+    let h_client = root(&mut node, &who);
+    let (rc, h_dev) = alloc(
+        &mut node,
+        &who,
+        h_client,
+        CLASS_DEVICE,
+        &device_block(h_client),
+    );
+    assert_eq!(rc, 0);
+    let (rc, h_sub) = alloc(&mut node, &who, h_dev, CLASS_SUBDEVICE, &[0u8; 4]);
+    assert_eq!(rc, 0);
 
     let mut req = [0u8; 0x20];
     req[0..4].copy_from_slice(&h_client.to_le_bytes());
