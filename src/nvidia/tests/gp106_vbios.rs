@@ -137,7 +137,10 @@ fn gp106_prom_boost_payloads_and_operating_point() {
     let got = gp106_vbios::acquire(selection, &mut Prom(&flash), &mut buffer, 0x1c03_10de)
         .expect("580 PROM sequence over the published image");
     let image = &buffer[..got.bytes];
-    assert_eq!(gp106_vbios::validate(image, 0x1c03_10de).unwrap(), NvStatus::OK);
+    assert_eq!(
+        gp106_vbios::validate(image, 0x1c03_10de).unwrap(),
+        NvStatus::OK
+    );
 
     // 1. VOLT groups (0x13, 0x12, 0x14).
     let mut volt = vec![0u8; gp107_voltage::GROUP_BYTES];
@@ -150,7 +153,9 @@ fn gp106_prom_boost_payloads_and_operating_point() {
 
     let programs = ClockPrograms::from_rom_translated(image, got.pointers).unwrap();
     let mut prog_buf = vec![0u8; nv_rs_core::gpu::gp107_clock_programs::GROUP_BYTES];
-    programs.serialize_group(&domains, LUT_POINTS, &mut prog_buf).unwrap();
+    programs
+        .serialize_group(&domains, LUT_POINTS, &mut prog_buf)
+        .unwrap();
 
     let vfe = ClockVfe::from_rom_translated(image, got.pointers).unwrap();
     programs.validate_vfe(&vfe).unwrap();
@@ -163,8 +168,8 @@ fn gp106_prom_boost_payloads_and_operating_point() {
     gp107_clock_fll::serialize_group_translated(
         image,
         &domains,
-        FllTableFormat::GP106,
         got.pointers,
+        FllTableFormat::GP106,
         &mut fll_buf,
     )
     .unwrap();
@@ -176,8 +181,8 @@ fn gp106_prom_boost_payloads_and_operating_point() {
     gp107_clock_control::serialize_group_translated(
         image,
         &domains,
-        ControllerTableFormat::GP106,
         got.pointers,
+        ControllerTableFormat::GP106,
         &mut ctrl_buf,
     )
     .unwrap();
@@ -188,7 +193,9 @@ fn gp106_prom_boost_payloads_and_operating_point() {
 
     // 3. Thermal guard from VBIOS provider + policy thresholds (83/92 C).
     let thermal = ClockThermal::from_rom_translated(image, got.pointers).unwrap();
-    let provider = thermal.priority_provider(gp106_therm::GPU_CHANNEL_TYPE).unwrap();
+    let provider = thermal
+        .priority_provider(gp106_therm::GPU_CHANNEL_TYPE)
+        .unwrap();
     let guard = gp106_therm::ThermalGuard::arm(provider).unwrap();
     assert_eq!(guard.target_c(), 83);
     assert_eq!(guard.max_c(), 92);
@@ -207,8 +214,7 @@ fn gp106_prom_boost_payloads_and_operating_point() {
         let off = 0x20 + idx * 0x1c;
         if off + 0x1c <= status.len() {
             status[off + 4..off + 8].copy_from_slice(&900_000u32.to_le_bytes());
-            status[off + 8..off + 10]
-                .copy_from_slice(&(boost.frequency_mhz as u16).to_le_bytes());
+            status[off + 8..off + 10].copy_from_slice(&(boost.frequency_mhz as u16).to_le_bytes());
         }
     }
     let point =

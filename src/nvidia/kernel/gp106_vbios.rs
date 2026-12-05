@@ -7,7 +7,7 @@
 //! `/proc/driver/nvidia/gpus/<bdf>/vbios` (mode 0400), and parsed for the
 //! thermal channel provider 580 uses for the GPU temperature. The image is
 //! never used as the driver's VBIOS source and no register is written.
-use crate::{gp107_firmware::ImageBuffer, gpu::GpuLease};
+use crate::gpu::GpuLease;
 use core::ffi::c_void;
 use core::sync::atomic::{AtomicU32, Ordering};
 use nv_rs_core::gpu::{gp106_therm, gp106_vbios, gp107_clock_thermal::ClockThermal, rom::PromSelection};
@@ -85,30 +85,26 @@ fn record_provider(gpu_id: u32, provider: u8, pointers: (u32, u32)) {
     }
 }
 
-/// Copy the validated PROM image for `gpu_id` into a newly allocated
-/// [`ImageBuffer`] along with its `(OBJVBIOS+124c, OBJVBIOS+1250)` pointers.
-pub(crate) fn copy_prom_image(gpu_id: u32) -> Result<(ImageBuffer, usize, (u32, u32)), i32> {
+/// Maximum PROM buffer capacity for `copy_prom_into`.
+pub(crate) fn prom_copy_capacity() -> Result<usize, i32> {
+    PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic)
+        .map(|selection| selection.max_bytes())
+        .map_err(|_| -95)
+}
+
+/// Copy the validated PROM image for `gpu_id` into `dst`, returning
+/// `(bytes_copied, (OBJVBIOS+124c, OBJVBIOS+1250))`.
+pub(crate) fn copy_prom_into(gpu_id: u32, dst: &mut [u8]) -> Result<(usize, (u32, u32)), i32> {
     let pointers = prom_pointers(gpu_id).ok_or(-2)?;
-    let capacity = PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic)
-        .map_err(|_| -95)?
-        .max_bytes();
-    let mut buffer = ImageBuffer::allocate(capacity)?;
     let mut len = 0usize;
-    let rc = unsafe {
-        nv_rs_rom_lab_copy(
-            gpu_id,
-            buffer.bytes_mut().as_mut_ptr().cast(),
-            capacity,
-            &mut len,
-        )
-    };
+    let rc = unsafe { nv_rs_rom_lab_copy(gpu_id, dst.as_mut_ptr().cast(), dst.len(), &mut len) };
     if rc != 0 {
         return Err(rc);
     }
-    if len == 0 || len > capacity {
+    if len == 0 || len > dst.len() {
         return Err(-22);
     }
-    Ok((buffer, len, pointers))
+    Ok((len, pointers))
 }
 
 struct Buffer(*mut u8, usize);

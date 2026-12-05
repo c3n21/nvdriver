@@ -349,7 +349,10 @@ impl BoardGroups {
         gpu_id: u32,
         fuses: &gp107_clock_vin::Fuses,
     ) -> Result<Self, i32> {
-        let (image, rom_len, pointers) = crate::gp106_vbios::copy_prom_image(gpu_id)?;
+        let capacity = crate::gp106_vbios::prom_copy_capacity()?;
+        let mut image = ImageBuffer::allocate(capacity)?;
+        let (rom_len, pointers) =
+            crate::gp106_vbios::copy_prom_into(gpu_id, image.bytes_mut())?;
         let rom = &image.bytes()[..rom_len];
         let mut voltage = ImageBuffer::allocate(gp107_voltage::GROUP_BYTES)?;
         gp107_voltage::serialize_groups(rom, voltage.bytes_mut()).map_err(errno)?;
@@ -405,8 +408,8 @@ impl BoardGroups {
                 4 if is_gp106 => gp107_clock_fll::serialize_group_translated(
                     rom,
                     &domains,
-                    gp107_clock_fll::FllTableFormat::GP106,
                     pointers,
+                    gp107_clock_fll::FllTableFormat::GP106,
                     payload,
                 ),
                 4 => gp107_clock_fll::serialize_group(rom, &domains, payload),
@@ -414,8 +417,8 @@ impl BoardGroups {
                 6 if is_gp106 => gp107_clock_control::serialize_group_translated(
                     rom,
                     &domains,
-                    gp107_clock_control::ControllerTableFormat::GP106,
                     pointers,
+                    gp107_clock_control::ControllerTableFormat::GP106,
                     payload,
                 ),
                 6 => gp107_clock_control::serialize_group(rom, &domains, payload),

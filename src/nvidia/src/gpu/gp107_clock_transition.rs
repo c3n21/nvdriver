@@ -435,14 +435,21 @@ mod tests {
             minimum_uv: 800_000,
         };
         let mut packet = [0u8; REQUEST_BYTES];
-        rail.voltage_request(VoltageAction::Validate, &mut packet).unwrap();
+        rail.voltage_request(VoltageAction::Validate, &mut packet)
+            .unwrap();
         // _nv060973rm: unit 0x0e, cmd 0x05 (VOLT_SET_VOLTAGE), size 0xd8, client 1, rails 1.
         assert_eq!(packet[1], 0x0e);
         assert_eq!(packet[2], 0x05);
         assert_eq!(packet[0x10], 1);
         assert_eq!(packet[0x14], 1);
-        assert_eq!(u32::from_le_bytes(packet[0x1c..0x20].try_into().unwrap()), 1_050_000);
-        assert_eq!(u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()), 800_000);
+        assert_eq!(
+            u32::from_le_bytes(packet[0x1c..0x20].try_into().unwrap()),
+            1_050_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()),
+            800_000
+        );
 
         let clocks = FllClocks {
             gpc_khz: 1_506_000,
@@ -454,9 +461,18 @@ mod tests {
         assert_eq!(packet[2], 0x0b);
         assert_eq!(packet[0x10], 3);
         // Ascending: GPC first (0x14), XBAR second (0x20), SYS third (0x2c).
-        assert_eq!(u32::from_le_bytes(packet[0x14..0x18].try_into().unwrap()), GPC2CLK);
-        assert_eq!(u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()), XBAR2CLK);
-        assert_eq!(u32::from_le_bytes(packet[0x2c..0x30].try_into().unwrap()), SYS2CLK);
+        assert_eq!(
+            u32::from_le_bytes(packet[0x14..0x18].try_into().unwrap()),
+            GPC2CLK
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()),
+            XBAR2CLK
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x2c..0x30].try_into().unwrap()),
+            SYS2CLK
+        );
         assert_eq!(packet[0xa4], 1);
     }
 }
