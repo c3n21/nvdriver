@@ -11,8 +11,8 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | UNKNOWN → first dispatch 2026-12-05 | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
-| pi (ChatGPT Plus) | `pi` | UNKNOWN → first dispatch 2026-12-05 | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M6A, model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M5B, model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -36,8 +36,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 | Id | Objective | Worker | Branch / worktree | Status |
 |---|---|---|---|---|
-| T-M5B | Board power: REA of 580's 0x2080a613 power-monitor path to the PMU; monitor-only implementation (no policies), opt-in | pi | `gp106/m5b-power` (Orca new-child) | dispatched |
-| T-M6A | REA of 580's GP106 perf / P-state / clock HAL (analysis and plan only, no code) | antigravity | `gp106/m6a-clock-rea` (Orca new-child) | dispatched |
+| T-M5B | Board power: REA of 580's 0x2080a613 power-monitor path to the PMU; monitor-only implementation (no policies), opt-in | pi | Orca run run_a881bda784bc, dispatch ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power (from gp106/dev 69ce9742) | dispatched 2026-12-05 |
+| T-M6A | REA of 580's GP106 perf / P-state / clock HAL (analysis and plan only, no code) | antigravity | Orca run run_a881bda784bc, dispatch ctx_a66b23672ee0, worktree ~/orca/workspaces/nvdriver/gp106-m6a-clock-rea (from gp106/dev 69ce9742) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
