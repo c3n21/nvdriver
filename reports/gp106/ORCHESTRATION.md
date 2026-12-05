@@ -11,9 +11,9 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M2D done 2026-12-05 17:40; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2E; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
-| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
+| Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
 
@@ -56,6 +56,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
+| T-M2E | Last CUDA-path diff (8x 0x20801702) + rmmod 'in use' after CUDA (#491/#513) | antigravity (no-long-commands mode) | new worktree gp106-m2e from gp106/dev 1e9e4daa | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
