@@ -154,3 +154,9 @@ Each entry is written before the run and completed after it.
   CUDA now reports clock_khz 1708500 (VBIOS VP[2] boost; stock 1809500 = VFE-evaluated Boost 3.0 peak, still open) and
   mem_clock_khz 4004000 (= stock). cuda_basic divergences 14 -> 8: the extra 0x503c alloc and 0x2080200a are fixed; only
   8x extra 0x20801702 remain.
+
+## 2026-12-05 — WPR teardown at unload (T-M2F, gp106-m2e 5fb4dfe5, tested before merge)
+- Check WPR notes 0036..0039 (bounds before/after), absence of 4c47003f, and rmmod rc after CUDA, on the plain and the boosted path.
+- **Outcome [HW-own] (20261205-224626 plain, 20261205-224743 boost):** both clean (taint unchanged, host_after=ok), CUDA
+  verified, **rmmod rc=0 on both paths** (before: "in use" in every run). Unload mailbox 4c470033=0x1d; WPR before
+  (0036/0037) = 0x1ffffe/0, after (0038/0039) = 0xfffe/0 (inactive); no 4c47003f. Merged.
