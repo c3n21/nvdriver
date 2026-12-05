@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L short name REA; dispatch ctx_8edbf4d5d308) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L2 short-name implementation; dispatch ctx_269e976d97a2) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-M9B display DCB slice; dispatch ctx_d463a6853861) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -76,7 +76,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M9A | DONE (report, merged 19b57012): 580 binds EVO v02_08 (DispIpHal 7; 0x9870/0x987d/0x927c/0x917x); nvdriver's modeset only drives NvDisplay (0xc370+) and stubs display on non-GSP GPUs; two NV0073 ids differ from 580 (0x00730107/0108). Next: EVO slice; unknowns need the lab (0x610018 value, SUPERVISOR/VPLL/SOR sequence, DCB port map) and a monitor | antigravity | — | done |
 | T-M2I | DONE (merged 624d7b39 + orchestrator test fixes 03b3c5ca): 0x1f0, 0x202, 0x205, 0x208f1105, 0x2080a097 +0x488 now match stock; others blocked or moved to T-M2J/T-M2K (m2i-controls.md) | antigravity | — | done (offline; not yet on hardware) |
 | T-M2J | DONE (merged 59f2081d + orchestrator build fixes e0a1d977): 0x20801823 idx 3/6 live LNKCAP, 0x20800406 live CPU/PTIMER pairs, 0x00800289 via 580's 4-entry CPUID signature table (Xen/VMware/Hyper-V/KVM). Gap: GPU+0x4de7 gate not modelled. Offline only so far | antigravity | — | done |
-| T-M2L | Short name 0x20800111 (PMU-keyed decryption path at 0x603a1c) REA | antigravity | ctx_8edbf4d5d308 (retry after "bash not found"), worktree gp106-m2l-short-name | dispatched |
+| T-M2L | DONE (report, merged 975da305): short name = HMAC-SHA256-authenticated AES-128-ECB lookup in 580 .rodata tables, keyed by a tag+key the PMU firmware writes to the super-surface at UNIT_INIT (+0x10624/+0x10634; nvdriver's Receipt.build). Not derivable offline; chain spot-checked | antigravity | — | done |
+| T-M2L2 | Implement the short-name lookup (generator + Unicorn oracle with synthetic keys + gated wiring, key never logged) | antigravity | ctx_269e976d97a2, worktree gp106-m2l2-short-name-impl | dispatched |
 | T-M2H | DONE (report, merged ef08a08f): the 8 polls come from CUDA's scoped stall-service fallback; nvdriver has no GP106 async completion IRQ owner; the stock trace decides | pi | — | done |
 | T-M2K | PARTIAL (report, merged 36178247): 0x20801218 is a sorted descriptor-span estimate incl. shared globals, not per-channel VRAM; stock code reproduces our 0x31f000 from our inputs; stock's GP106 descriptor list unresolved offline (a stock 0x20801219 reply on the same channel would settle it). Low priority: reporting only | pi | — | parked |
 | T-TRA | DONE (merged 4870a593): tools/gp106/mmiotrace_analyze.py (phases, pmu, regs, checklist, diff), 8 tests; PMU decoder labels only fully observed DMEM frames, FBQ payloads not attributed | pi | — | done (not yet run on a real trace) |
@@ -100,6 +101,10 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 3. M2 leftovers (T-M2D): extra 0x503c alloc + its controls, 8x extra 0x20801702, 0x2080200a (stock OK vs ours 0x56), 0x2080014b (stock 0x57 for EEN/PBL); the heap-layout redesign.
 5. When pi is available again (~18:31): send it 'continue T-M5B3' (merge gp106/dev first) to dispatch ctx_c43487b06868. A session-only CronCreate reminder is set for 2026-12-05 18:37; it is lost if the orchestrator session ends, so a new session must do this step by hand.
 4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
+
+## Build infrastructure
+
+- Nix builds use the remote builder kenjy (user instruction 2026-12-05): `-j0 --builders 'ssh-ng://kenjy.home.arpa x86_64-linux,aarch64-linux,i686-linux - 3 8 nixos-test,big-parallel,kvm - -'`. Prebuild lab VMs with it before run.sh.
 
 ## Known upstream issues (not GP106 work)
 
