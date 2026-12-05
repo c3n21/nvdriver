@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M9C display topology producer; dispatch ctx_a246d009aa9d) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M9D display wiring) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
 | pi (ChatGPT Plus) | `pi` | UNAVAILABLE since 2026-12-06 ~00:00 (Codex usage limit, hit during T-M9B; earlier limit reset ~4 h). Dispatch ctx_d463a6853861 stopped, worktree kept | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -66,6 +66,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 - antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4, T-M2I 2, T-M2J 2). It invents trait methods in test mocks: tell it to base mocks on channel::NoEngine. It may present a simplification as derived (T-M2J passthru): spot-check every claimed derivation against the disassembly. Its oracle results can be right while its Rust is not (T-M9C): always run the Rust against the real input (ignored board tests) before accepting a parity claim.
 - pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B). Asks scoped design/permission questions before starting (answer them: it waits).
 - Handoff after a provider limit works: worker-stop the failed dispatch, then `worker-start --task <task> --retry-of <dispatch> --agent <other> --worktree path:<same worktree>`, then a send telling the new agent to continue the uncommitted work (T-M9B).
+- Generated *_vectors.rs must carry #[rustfmt::skip] on their tables (or be emitted rustfmt-clean); otherwise `cargo fmt` rewrites them and the generator --check fails. Never run `cargo fmt --all` over a tree with a fresh generator output without checking.
 - Unicorn tools find the 580 object through NV_KERNEL_O_BINARY (tools/rmapi_binary_emulator.py) or NV_RS_580_BINARY (tools/gp106 power oracles); validate_all's gp106_oracles step SKIPs on this machine unless NV_RS_580_BINARY is set.
 
 ## Active tasks
@@ -87,7 +88,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M2K | PARTIAL (report, merged 36178247): 0x20801218 is a sorted descriptor-span estimate incl. shared globals, not per-channel VRAM; stock code reproduces our 0x31f000 from our inputs; stock's GP106 descriptor list unresolved offline (a stock 0x20801219 reply on the same channel would settle it). Low priority: reporting only | pi | — | parked |
 | T-TRA | DONE (merged 4870a593): tools/gp106/mmiotrace_analyze.py (phases, pmu, regs, checklist, diff), 8 tests; PMU decoder labels only fully observed DMEM frames, FBQ payloads not attributed | pi | — | done (not yet run on a real trace) |
 | T-M9B | DONE (merged 4f819a43): NV0073 0102/0107/0108/0109/0116/0240/0250/0287 handlers and nvkms call sites mapped (4 addresses spot-checked); board DCB = 8 paths / 5 connectors (DVI-D, HDMI-A, 3x DP); PascalEvoDcb query projection + display_dcb_oracle (8 stock cases pass). Started by pi, finished by antigravity after pi's usage limit | pi -> antigravity | — | done (offline) |
-| T-M9C | Round 1 merged (bfd07a36 + orchestrator fixes 0de26334). Oracle on 580: board supported 0xff00, ids [0x100,0x4000,0x8000,0x1000,0x2000,0x200,0x400,0x800]. Rust producer gives 0 on the real ROM: raw CCB 4.x entries are not normalised to comm type 5/6 (synthetic vectors were pre-normalised and hid it). Sent back | antigravity | ctx_a246d009aa9d, worktree gp106-m9c-topology | fix requested |
+| T-M9C | DONE (merged 2f7cb6b9 + 004a33cb): CCB 4.1+ port descriptors (bits 4:0 I2C, 9:5 AUX; `_nv021849rm` 0x24f451->0x24fa20, 0x24f5ae->0x24f9c8); Rust producer matches 580 on the real board (supported 0xff00, ids [0x100,0x4000,0x8000,0x1000,0x2000,0x200,0x400,0x800]) — ignored board test run by the orchestrator. Vectors now #[rustfmt::skip] | antigravity | — | done (offline) |
+| T-M9D | Wire topology into GP106 capture + NV0073 routing at first open (gp106_vbios_prom=1) | antigravity | worktree gp106-m9d-wiring | dispatched |
 | T-M2G | DONE (report only, merged 8efea895): stock user heap end 0x17b1d0000 on the contiguous branch; internal/reserved split not unique offline (two synthetic Unicorn cases); our signed shadow at 0x178000000 sits inside stock's user heap, so only a single ownership map can fix it. Implementation blocked on board inputs (the m2g lab checklist: mostly visible in the stock mmiotrace) and a capacity proof for dynamic VRAM | pi | — | done |
 
 ## Pending user decision
