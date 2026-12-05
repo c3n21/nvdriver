@@ -2564,10 +2564,6 @@ pub enum CeState {
     Loaded(CeMapping),
 }
 
-/// Bytes and words of the GPU object that no routine of this driver produces. The values a
-/// GV100 has after the original's constructors are the defaults (all zero); the oracle
-/// varies each to pin the handler logic.
-
 /// `_nv057872rm` +0x706..+0x82c on a physical GPU: the VBIOS ECC gate is clear and neither
 /// GPU+0x90e (`simulation[3]`) nor GPU+0x4de2 (`simulation[4]`) is set, so ECC status is
 /// NV_ERR_NOT_SUPPORTED. Kept out of line so the control dispatcher's frame stays within the
@@ -2580,6 +2576,9 @@ fn ecc_status_vbios_gate_closed(props: &GpuProps) -> bool {
         && !props.simulation[4]
 }
 
+/// Bytes and words of the GPU object that no routine of this driver produces. The values a
+/// GV100 has after the original's constructors are the defaults (all zero); the oracle
+/// varies each to pin the handler logic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GpuProps {
     /// GPU+0xe00 (IS_VIRTUAL).
