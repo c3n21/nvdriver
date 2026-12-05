@@ -2085,6 +2085,40 @@ pub(crate) fn prepare_runtime_clock(
     Ok((firmware, RuntimeClockBoard(board)))
 }
 
+/// Load GP106 clock inputs from the validated PROM image (`gp106_vbios_prom=1`).
+/// Returns `Err(Ok(reason))` when the VBIOS/subsystem identity check refuses
+/// to arm the hardcoded `P+0x50` thermal limits, or `Err(Err(errno))` on I/O
+/// or allocation failure.
+#[inline(never)]
+pub(crate) fn prepare_gp106_boost(
+    lease: &GpuLease,
+    shadow: u64,
+) -> Result<(PreparedFirmware, RuntimeClockBoard), Result<u32, i32>> {
+    unsafe extern "C" {
+        fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+    }
+    let mut guard = unsafe { lease.lock_register_io() }.map_err(Err)?;
+    let pci = guard.pci_token();
+    let pci_subsystem = guard.read(0x8_802c).map_err(Err)?;
+    let fuses = pmu::read_vin_fuses(&mut guard).map_err(Err)?;
+    let debug = guard.read(PMU + 0xc08).map_err(Err)? & (1 << 20) != 0;
+    let registers = PmuFirmwareRegisters {
+        pmu_hwcfg: guard.read(PMU + 0x108).map_err(Err)?,
+        sec2_hwcfg: guard.read(SEC2 + 0x108).map_err(Err)?,
+        dpu_hwcfg: guard.read(0x62_7108).map_err(Err)?,
+    };
+    drop(guard);
+    let protected = shadow
+        .checked_add(u64::from(PMU_REGION_BYTES))
+        .ok_or(Err(-22))?;
+    let gpu_id = unsafe { nv_rs_pci_gpu_id(pci) };
+    let board = pmu::BoardGroups::from_gp106_prom(gpu_id, pci_subsystem, &fuses)?;
+    let firmware =
+        unsafe { prepare_image(ChipId::Gp106, pci, shadow, protected, debug, Some(registers)) }
+            .map_err(Err)?;
+    Ok((firmware, RuntimeClockBoard(board)))
+}
+
 pub(crate) struct RuntimeClockControl<'lease, 'runtime> {
     lease: &'lease GpuLease,
     session: &'runtime mut pmu::Session,

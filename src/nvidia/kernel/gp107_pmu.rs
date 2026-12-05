@@ -15,7 +15,7 @@ use nv_rs_core::gpu::gp107_clock_transition::{
 };
 use nv_rs_core::gpu::gp107_pmu_init::Framebuffer;
 use nv_rs_core::gpu::{
-    gp107_clock_control, gp107_clock_domains, gp107_clock_fll, gp107_clock_points,
+    gp106_therm, gp107_clock_control, gp107_clock_domains, gp107_clock_fll, gp107_clock_points,
     gp107_clock_programs, gp107_clock_pstate, gp107_clock_thermal, gp107_clock_transition,
     gp107_clock_vfe, gp107_clock_vin, gp107_pmu_init, gp107_voltage, gr_level, pmu_bar2,
     pmu_events, pmu_fbq, pmu_irq_service, pmu_level, pmu_ls_start, pmu_unload, pmu_volt,
@@ -176,12 +176,19 @@ pub(super) struct BoardGroups {
 struct ClockBoard {
     groups: ImageBuffer,
     rom: ImageBuffer,
+    rom_len: usize,
+    pointers: (u32, u32),
+    is_gp106: bool,
+    therm_provider: Option<u8>,
 }
 
 struct ClockTables<'a> {
     fll: &'a [u8],
     points: &'a [u8],
     rom: &'a [u8],
+    pointers: (u32, u32),
+    is_gp106: bool,
+    therm_provider: Option<u8>,
 }
 
 pub(super) struct RuntimeClock {
@@ -192,6 +199,7 @@ struct RuntimeClockData {
     hardware: ClockHardware,
     boost: gp107_boost::State,
     owners: KernelVec<Option<BoostOwner>>,
+    thermal_guard: Option<gp106_therm::ThermalGuard>,
 }
 
 struct BoostOwner {
@@ -321,26 +329,81 @@ impl BoardGroups {
             }
             let mut voltage = ImageBuffer::allocate(gp107_voltage::GROUP_BYTES)?;
             gp107_voltage::serialize_groups(image.bytes(), voltage.bytes_mut()).map_err(errno)?;
+            let rom_len = image.bytes().len();
             let clock = ClockBoard {
-                groups: Self::make_clock_groups(image.bytes(), fuses)?,
+                groups: Self::make_clock_groups(image.bytes(), (0, 0), fuses, false)?,
                 rom: image,
+                rom_len,
+                pointers: (0, 0),
+                is_gp106: false,
+                therm_provider: None,
             };
             Ok(Self { voltage, clock })
         }
     }
 
+    /// Build GP106 board groups from the validated PROM image captured by
+    /// `gp106_vbios_prom=1` (no ACPI `_ROM` on desktop GP106).
     #[inline(never)]
-    fn make_clock_groups(rom: &[u8], fuses: &gp107_clock_vin::Fuses) -> Result<ImageBuffer, i32> {
-        let domains = gp107_clock_domains::ClockDomains::from_rom(rom).map_err(errno)?;
-        let programs = gp107_clock_programs::ClockPrograms::from_rom(rom).map_err(errno)?;
+    pub(super) fn from_gp106_prom(
+        gpu_id: u32,
+        pci_subsystem: u32,
+        fuses: &gp107_clock_vin::Fuses,
+    ) -> Result<Self, Result<u32, i32>> {
+        let capacity = crate::gp106_vbios::prom_copy_capacity().map_err(Err)?;
+        let mut image = ImageBuffer::allocate(capacity).map_err(Err)?;
+        let (rom_len, pointers) =
+            crate::gp106_vbios::copy_prom_into(gpu_id, image.bytes_mut()).map_err(Err)?;
+        let rom = &image.bytes()[..rom_len];
+        if let Err(reason) = gp106_therm::verify_policy_identity(rom, pci_subsystem) {
+            return Err(Ok(reason));
+        }
+        let mut voltage = ImageBuffer::allocate(gp107_voltage::GROUP_BYTES).map_err(Err)?;
+        gp107_voltage::serialize_groups(rom, voltage.bytes_mut())
+            .map_err(errno)
+            .map_err(Err)?;
+        let groups = Self::make_clock_groups(rom, pointers, fuses, true).map_err(Err)?;
+        let therm_provider = crate::gp106_vbios::therm_provider(gpu_id);
+        Ok(Self {
+            voltage,
+            clock: ClockBoard {
+                groups,
+                rom: image,
+                rom_len,
+                pointers,
+                is_gp106: true,
+                therm_provider,
+            },
+        })
+    }
+
+    #[inline(never)]
+    fn make_clock_groups(
+        rom: &[u8],
+        pointers: (u32, u32),
+        fuses: &gp107_clock_vin::Fuses,
+        is_gp106: bool,
+    ) -> Result<ImageBuffer, i32> {
+        let domains = if is_gp106 {
+            gp107_clock_domains::ClockDomains::from_rom_translated(rom, pointers)
+        } else {
+            gp107_clock_domains::ClockDomains::from_rom(rom)
+        }
+        .map_err(errno)?;
+        let programs = if is_gp106 {
+            gp107_clock_programs::ClockPrograms::from_rom_translated(rom, pointers)
+        } else {
+            gp107_clock_programs::ClockPrograms::from_rom(rom)
+        }
+        .map_err(errno)?;
         let vfe_bytes = VFE_GROUPS.iter().map(|group| group.bytes).sum();
         let thermal_bytes = THERMAL_GROUPS.iter().map(|group| group.bytes).sum();
         let clock_bytes: usize = CLOCK_GROUPS.iter().map(|group| group.bytes).sum();
         let mut groups = ImageBuffer::allocate(vfe_bytes + thermal_bytes + clock_bytes)?;
         let (vfe, rest) = groups.bytes_mut().split_at_mut(vfe_bytes);
         let (thermal, mut rest) = rest.split_at_mut(thermal_bytes);
-        Self::make_vfe_groups(rom, &programs, vfe)?;
-        Self::make_thermal_groups(rom, thermal)?;
+        Self::make_vfe_groups(rom, pointers, is_gp106, &programs, vfe)?;
+        Self::make_thermal_groups(rom, pointers, is_gp106, thermal)?;
         for group in &CLOCK_GROUPS {
             let (payload, tail) = rest.split_at_mut(group.bytes);
             rest = tail;
@@ -348,8 +411,22 @@ impl BoardGroups {
                 1 => domains.serialize_group(payload),
                 2 => programs.serialize_group(&domains, gp107_clock_fll::LUT_POINTS, payload),
                 3 => gp107_clock_vin::serialize_group(rom, fuses, payload),
+                4 if is_gp106 => gp107_clock_fll::serialize_group_translated(
+                    rom,
+                    &domains,
+                    pointers,
+                    gp107_clock_fll::FllTableFormat::GP106,
+                    payload,
+                ),
                 4 => gp107_clock_fll::serialize_group(rom, &domains, payload),
                 5 => gp107_clock_points::serialize_group(&programs, &domains, payload),
+                6 if is_gp106 => gp107_clock_control::serialize_group_translated(
+                    rom,
+                    &domains,
+                    pointers,
+                    gp107_clock_control::ControllerTableFormat::GP106,
+                    payload,
+                ),
                 6 => gp107_clock_control::serialize_group(rom, &domains, payload),
                 _ => Err(INVALID_STATE),
             }
@@ -361,10 +438,17 @@ impl BoardGroups {
     #[inline(never)]
     fn make_vfe_groups(
         rom: &[u8],
+        pointers: (u32, u32),
+        is_gp106: bool,
         programs: &gp107_clock_programs::ClockPrograms<'_>,
         groups: &mut [u8],
     ) -> Result<(), i32> {
-        let vfe = gp107_clock_vfe::ClockVfe::from_rom(rom).map_err(errno)?;
+        let vfe = if is_gp106 {
+            gp107_clock_vfe::ClockVfe::from_rom_translated(rom, pointers)
+        } else {
+            gp107_clock_vfe::ClockVfe::from_rom(rom)
+        }
+        .map_err(errno)?;
         programs.validate_vfe(&vfe).map_err(errno)?;
         let (variables, equations) = groups.split_at_mut(gp107_clock_vfe::VARIABLE_GROUP_BYTES);
         vfe.serialize_variables(variables).map_err(errno)?;
@@ -372,8 +456,18 @@ impl BoardGroups {
     }
 
     #[inline(never)]
-    fn make_thermal_groups(rom: &[u8], groups: &mut [u8]) -> Result<(), i32> {
-        let thermal = gp107_clock_thermal::ClockThermal::from_rom(rom).map_err(errno)?;
+    fn make_thermal_groups(
+        rom: &[u8],
+        pointers: (u32, u32),
+        is_gp106: bool,
+        groups: &mut [u8],
+    ) -> Result<(), i32> {
+        let thermal = if is_gp106 {
+            gp107_clock_thermal::ClockThermal::from_rom_translated(rom, pointers)
+        } else {
+            gp107_clock_thermal::ClockThermal::from_rom(rom)
+        }
+        .map_err(errno)?;
         let (devices, channels) = groups.split_at_mut(gp107_clock_thermal::DEVICE_GROUP_BYTES);
         thermal.serialize_devices(devices).map_err(errno)?;
         thermal.serialize_channels(channels).map_err(errno)
@@ -473,23 +567,39 @@ impl BoardGroups {
         Ok(ClockTables {
             fll: fll.ok_or(INVALID_STATE)?,
             points: vf_points.ok_or(INVALID_STATE)?,
-            rom: clock.rom.bytes(),
+            rom: &clock.rom.bytes()[..clock.rom_len],
+            pointers: clock.pointers,
+            is_gp106: clock.is_gp106,
+            therm_provider: clock.therm_provider,
         })
     }
 
     #[inline(never)]
     fn note_operating_point(
         io: &PmuIo<'_, '_>,
-        rom: &[u8],
+        tables: &ClockTables<'_>,
         fll: &[u8],
         status: &[u8],
     ) -> Result<OperatingPoint, NvStatus> {
-        let point = gp107_clock_transition::boost_operating_point(rom, fll, status)?;
+        let point = if tables.is_gp106 {
+            gp107_clock_transition::gp106_boost_operating_point(
+                tables.rom,
+                tables.pointers,
+                fll,
+                status,
+            )?
+        } else {
+            gp107_clock_transition::boost_operating_point(tables.rom, fll, status)?
+        };
         io.note(0x4c47_01a1, point.clocks.gpc_khz);
         io.note(0x4c47_01a2, point.clocks.xbar_khz);
         io.note(0x4c47_01a3, point.clocks.sys_khz);
         io.note(0x4c47_01a4, point.rail.target_uv);
         io.note(0x4c47_01a5, point.rail.minimum_uv);
+        if tables.is_gp106 {
+            io.note(0x4c47_01f1, point.clocks.gpc_khz);
+            io.note(0x4c47_01f2, point.rail.target_uv / 1000);
+        }
         Ok(point)
     }
 
@@ -975,7 +1085,7 @@ impl Session {
         status: &mut [u8],
     ) -> Result<RuntimeClock, NvStatus> {
         BoardGroups::read_clock_curve(io, transport, status)?;
-        let point = BoardGroups::note_operating_point(io, tables.rom, tables.fll, status)?;
+        let point = BoardGroups::note_operating_point(io, tables, tables.fll, status)?;
         let vid = gp107_voltage::ThermalVid::from_groups(board.voltage.bytes())?;
         vid.expected_duty(point.rail.target_uv)?;
         let (duty, initial_uv) = BoardGroups::read_vid(io, &vid)?;
@@ -999,8 +1109,30 @@ impl Session {
         if vid.expected_duty(initial_uv)? != duty {
             return Err(INVALID_STATE);
         }
-        let levels = gp107_clock_pstate::ClockPstates::from_rom(tables.rom)?;
-        RuntimeClock::allocate(tables.fll, vid, baseline, point, levels.highest_target())
+        let levels = if tables.is_gp106 {
+            gp107_clock_pstate::ClockPstates::from_rom_translated(
+                tables.rom,
+                tables.pointers,
+                gp107_clock_pstate::VpstateHeaderVersion::Len0x10,
+            )?
+        } else {
+            gp107_clock_pstate::ClockPstates::from_rom(tables.rom)?
+        };
+        let thermal_guard = if tables.is_gp106 {
+            let guard = gp106_therm::ThermalGuard::arm(tables.therm_provider.ok_or(INVALID_STATE)?)?;
+            io.note(0x4c47_01f3, 1);
+            Some(guard)
+        } else {
+            None
+        };
+        RuntimeClock::allocate(
+            tables.fll,
+            vid,
+            baseline,
+            point,
+            levels.highest_target(),
+            thermal_guard,
+        )
     }
 
     #[inline(never)]
@@ -1016,11 +1148,15 @@ impl Session {
             saved_gating: self.gating,
             clock: LinuxClock,
         };
+        let is_gp106 = clock.data().thermal_guard.is_some();
         clock
             .data()
             .hardware
             .restore(&mut io, &mut self.transport)
             .map_err(errno)?;
+        if is_gp106 {
+            io.note(0x4c47_01f3, 0);
+        }
         BoardGroups::set_vfe_active(&mut io, &mut self.transport, false).map_err(errno)
     }
 
@@ -1039,58 +1175,99 @@ impl Session {
             saved_gating: self.gating,
             clock: LinuxClock,
         };
+        if let Some(guard) = clock.thermal_guard.as_mut() {
+            if guard.is_tripped() {
+                let _ = clock.hardware.restore(&mut io, &mut self.transport);
+                return Err(INVALID_STATE);
+            }
+            match io.register(guard.register()) {
+                Ok(raw) => match guard.sample(raw) {
+                    gp106_therm::ThermalSample::Ok(_) | gp106_therm::ThermalSample::NotReady => {}
+                    gp106_therm::ThermalSample::Trip(temp_c) => {
+                        io.note(0x4c47_01f3, 2);
+                        io.note(0x4c47_01f4, temp_c as u32);
+                        let _ = clock.hardware.restore(&mut io, &mut self.transport);
+                        return Err(INVALID_STATE);
+                    }
+                    gp106_therm::ThermalSample::Fault(status) => {
+                        io.note(0x4c47_01f3, 3);
+                        io.note(0x4c47_01f4, status.0);
+                        let _ = clock.hardware.restore(&mut io, &mut self.transport);
+                        return Err(status);
+                    }
+                },
+                Err(status) => {
+                    guard.trip();
+                    io.note(0x4c47_01f3, 3);
+                    io.note(0x4c47_01f4, status.0);
+                    let _ = clock.hardware.restore(&mut io, &mut self.transport);
+                    return Err(status);
+                }
+            }
+        }
         if request.is_none() && clock.hardware.has_pending_rollback() {
             return clock.hardware.retry_rollback(&mut io, &mut self.transport);
         }
-        let mut policy = RuntimeClockPolicy {
-            io: &mut io,
-            transport: &mut self.transport,
-            hardware: &mut clock.hardware,
-        };
-        if let Some([client, handle, flags, duration, _]) = request {
-            let existing = clock.owners.iter().position(|slot| {
-                slot.as_ref()
-                    .is_some_and(|owner| owner.client == client && owner.handle == handle)
-            });
-            let index = match existing {
-                Some(index) => index,
-                None if (flags, duration)
-                    == (gp107_boost::ACQUIRE_CUDA, gp107_boost::PERMANENT) =>
-                {
-                    let owner = Some(BoostOwner {
-                        client,
-                        handle,
-                        state: gp107_boost::Owner::default(),
-                    });
-                    if let Some(index) = clock.owners.iter().position(Option::is_none) {
-                        clock.owners.as_mut_slice()[index] = owner;
-                        index
-                    } else {
-                        clock
-                            .owners
-                            .push(owner)
-                            .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?
-                    }
-                }
-                None => {
-                    return clock.boost.control(
-                        &mut gp107_boost::Owner::default(),
-                        &mut policy,
-                        flags,
-                        duration,
-                    );
-                }
+        let result = {
+            let mut policy = RuntimeClockPolicy {
+                io: &mut io,
+                transport: &mut self.transport,
+                hardware: &mut clock.hardware,
             };
-            let slot = &mut clock.owners.as_mut_slice()[index];
-            let owner = &mut slot.as_mut().ok_or(INVALID_STATE)?.state;
-            let result = clock.boost.control(owner, &mut policy, flags, duration);
-            if owner.is_empty() {
-                *slot = None;
+            if let Some([client, handle, flags, duration, _]) = request {
+                let existing = clock.owners.iter().position(|slot| {
+                    slot.as_ref()
+                        .is_some_and(|owner| owner.client == client && owner.handle == handle)
+                });
+                let index = match existing {
+                    Some(index) => index,
+                    None if (flags, duration)
+                        == (gp107_boost::ACQUIRE_CUDA, gp107_boost::PERMANENT) =>
+                    {
+                        let owner = Some(BoostOwner {
+                            client,
+                            handle,
+                            state: gp107_boost::Owner::default(),
+                        });
+                        if let Some(index) = clock.owners.iter().position(Option::is_none) {
+                            clock.owners.as_mut_slice()[index] = owner;
+                            index
+                        } else {
+                            clock
+                                .owners
+                                .push(owner)
+                                .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?
+                        }
+                    }
+                    None => {
+                        return clock.boost.control(
+                            &mut gp107_boost::Owner::default(),
+                            &mut policy,
+                            flags,
+                            duration,
+                        );
+                    }
+                };
+                let slot = &mut clock.owners.as_mut_slice()[index];
+                let owner = &mut slot.as_mut().ok_or(INVALID_STATE)?.state;
+                let res = clock.boost.control(owner, &mut policy, flags, duration);
+                if owner.is_empty() {
+                    *slot = None;
+                }
+                res
+            } else {
+                clock.boost.tick(&mut policy).map(|_| ())
             }
-            result
-        } else {
-            clock.boost.tick(&mut policy).map(|_| ())
+        };
+        if let Err(err) = result {
+            if let Some(guard) = clock.thermal_guard.as_mut() {
+                guard.trip();
+                io.note(0x4c47_01f3, 3);
+                io.note(0x4c47_01f5, err.0);
+                let _ = clock.hardware.restore(&mut io, &mut self.transport);
+            }
         }
+        result
     }
 
     #[inline(never)]
@@ -1168,6 +1345,7 @@ impl RuntimeClock {
         baseline: OperatingPoint,
         peak: OperatingPoint,
         highest_target: u32,
+        thermal_guard: Option<gp106_therm::ThermalGuard>,
     ) -> Result<Self, NvStatus> {
         let allocation =
             |bytes| ImageBuffer::allocate(bytes).map_err(|_| NvStatus::INSUFFICIENT_RESOURCES);
@@ -1196,6 +1374,7 @@ impl RuntimeClock {
             core::ptr::addr_of_mut!((*hardware).packet).write(packet);
             core::ptr::addr_of_mut!((*data).boost).write(gp107_boost::State::default());
             core::ptr::addr_of_mut!((*data).owners).write(KernelVec::new());
+            core::ptr::addr_of_mut!((*data).thermal_guard).write(thermal_guard);
         }
         Ok(Self { storage })
     }

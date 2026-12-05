@@ -5,7 +5,7 @@ use super::{
     gp107_clock_fll::{self, LUT_POINTS},
     gp107_clock_points::{evaluated_point, VfPair},
     gp107_clock_programs::ClockPrograms,
-    gp107_clock_pstate::{ClockBounds, ClockPstates},
+    gp107_clock_pstate::{ClockBounds, ClockPstates, VpstateHeaderVersion},
 };
 use nv_rs_abi::NvStatus;
 
@@ -241,6 +241,71 @@ pub fn boost_operating_point(
     Ok(OperatingPoint { clocks, rail })
 }
 
+/// Derive GP106's active P0 FLL target from a translated PROM image using
+/// `_nv013055rm` (`P+0x38` v2.0 `0x10`-byte header) and `_nv021164rm`
+/// (`api_mask` domain resolution). Covers `GPC2CLK` (`0x001000`), its
+/// `XBAR2CLK` (`0x004000`) / `SYS2CLK` (`0x008000`) slaves, and the logic-rail
+/// voltage only; MCLK (`0x000010`) and video clocks are never computed or programmed.
+pub fn gp106_boost_operating_point(
+    rom: &[u8],
+    pointers: (u32, u32),
+    fll: &[u8],
+    status: &[u8],
+) -> Result<OperatingPoint, NvStatus> {
+    let pstates = ClockPstates::from_rom_translated(rom, pointers, VpstateHeaderVersion::Len0x10)?;
+    let boost = pstates
+        .boost_vpstate_clock(0)
+        .ok_or(NvStatus::NOT_SUPPORTED)?;
+    let active = pstates
+        .state_by_id(boost.pstate_id)
+        .ok_or(NvStatus::NOT_SUPPORTED)?;
+    let domains = ClockDomains::from_rom_translated(rom, pointers)?;
+    let programs = ClockPrograms::from_rom_translated(rom, pointers)?;
+    let domain_by_mask = |mask| {
+        domains
+            .domains()
+            .find(|entry| entry.api_mask == mask)
+            .ok_or(NvStatus::NOT_SUPPORTED)
+    };
+    let gpc_entry = domain_by_mask(GPC2CLK)?;
+    let gpc_domain = gpc_entry.index;
+    let gpc = active.clocks[usize::from(gpc_domain)];
+    let requested_mhz = u16::try_from(boost.frequency_mhz).map_err(|_| NvStatus::NOT_SUPPORTED)?;
+    if !(gpc.min_mhz..=gpc.max_mhz).contains(&requested_mhz) {
+        return Err(NvStatus::NOT_SUPPORTED);
+    }
+    let gpc_point = point_at_or_above(&domains, &programs, status, gpc_domain, requested_mhz)?;
+    if gpc_point.1.frequency_mhz > gpc.max_mhz {
+        return Err(NvStatus::NOT_SUPPORTED);
+    }
+    let slave = |mask| {
+        let entry = domain_by_mask(mask)?;
+        if entry.master_index != Some(gpc_domain) {
+            return Err(NvStatus::NOT_SUPPORTED);
+        }
+        let ratio = programs
+            .slave_ratio(gpc_point.0, entry.index)
+            .ok_or(NvStatus::NOT_SUPPORTED)?;
+        slave_frequency(
+            fll,
+            mask,
+            gpc_point.1.frequency_mhz,
+            ratio,
+            active.clocks[usize::from(entry.index)],
+        )
+    };
+    let clocks = FllClocks {
+        gpc_khz: u32::from(gpc_point.1.frequency_mhz) * 1000,
+        xbar_khz: slave(XBAR2CLK)?,
+        sys_khz: slave(SYS2CLK)?,
+    };
+    let rail = LogicRail {
+        target_uv: gpc_point.1.voltage_uv,
+        minimum_uv: gpc_point.1.voltage_uv,
+    };
+    Ok(OperatingPoint { clocks, rail })
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -398,5 +463,53 @@ mod tests {
             active.clocks[usize::from(MEMORY_DOMAIN)].nominal_mhz,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn voltage_and_clock_requests_match_580_v1_layout() {
+        let rail = LogicRail {
+            target_uv: 1_050_000,
+            minimum_uv: 800_000,
+        };
+        let mut packet = [0u8; REQUEST_BYTES];
+        rail.voltage_request(VoltageAction::Validate, &mut packet)
+            .unwrap();
+        // _nv060973rm: unit 0x0e, cmd 0x05 (VOLT_SET_VOLTAGE), size 0xd8, client 1, rails 1.
+        assert_eq!(packet[1], 0x0e);
+        assert_eq!(packet[2], 0x05);
+        assert_eq!(packet[0x10], 1);
+        assert_eq!(packet[0x14], 1);
+        assert_eq!(
+            u32::from_le_bytes(packet[0x1c..0x20].try_into().unwrap()),
+            1_050_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()),
+            800_000
+        );
+
+        let clocks = FllClocks {
+            gpc_khz: 1_506_000,
+            xbar_khz: 1_400_000,
+            sys_khz: 1_400_000,
+        };
+        clocks.clock_request(rail, true, &mut packet).unwrap();
+        assert_eq!(packet[1], 0x0d);
+        assert_eq!(packet[2], 0x0b);
+        assert_eq!(packet[0x10], 3);
+        // Ascending: GPC first (0x14), XBAR second (0x20), SYS third (0x2c).
+        assert_eq!(
+            u32::from_le_bytes(packet[0x14..0x18].try_into().unwrap()),
+            GPC2CLK
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x20..0x24].try_into().unwrap()),
+            XBAR2CLK
+        );
+        assert_eq!(
+            u32::from_le_bytes(packet[0x2c..0x30].try_into().unwrap()),
+            SYS2CLK
+        );
+        assert_eq!(packet[0xa4], 1);
     }
 }

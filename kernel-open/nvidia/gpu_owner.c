@@ -103,6 +103,10 @@ static bool gp106_vbios_prom = false;
 module_param(gp106_vbios_prom, bool, 0400);
 MODULE_PARM_DESC(gp106_vbios_prom, "Lab: on GP106 read the full VBIOS through the BAR0 PROM window (reads only) and expose it as /proc/driver/nvidia/gpus/<bdf>/vbios (default: 0)");
 bool nv_rs_gp106_vbios_prom(void) { return gp106_vbios_prom; }
+static bool gp106_boost = false;
+module_param(gp106_boost, bool, 0400);
+MODULE_PARM_DESC(gp106_boost, "Lab: on GP106 with gp106_pmu=1 and gp106_vbios_prom=1, boost core clocks to stock P0 via PMU (default: 0)");
+bool nv_rs_gp106_boost(void) { return gp106_boost; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");
