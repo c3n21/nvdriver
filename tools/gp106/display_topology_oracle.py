@@ -427,6 +427,7 @@ def render_rust_vectors(emu: Emulator) -> str:
         "    pub outputs: &'static [TopologyOutputVector],",
         "}",
         "",
+        "#[rustfmt::skip]",
         "pub const TOPOLOGY_VECTORS: &[TopologyCaseVector] = &[",
     ]
     for case in synthetic_cases():
