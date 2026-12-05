@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M6B2 done 2026-12-05 15:20; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2D; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -55,6 +55,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
+| T-M2D | Clock reporting (CUDA/NVML show placeholder 1582/1251 MHz) + remaining CUDA-path diffs: 0x2080200a non-boost status, extra 0x503c alloc, 8x 0x20801702, 0x2080014b | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m2d-controls from gp106/dev 02a7fee6; must not touch the PMGR/PMU files (pi) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
