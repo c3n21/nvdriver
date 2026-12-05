@@ -8620,3 +8620,195 @@ fn attach_registers_keep_the_runtime_pascal_topology() {
     node.gpu_attach_registers(0, &registers).unwrap();
     assert_eq!(node.gpus.facts(0xb300).unwrap().gr_fs, Some(runtime));
 }
+
+fn subdevice_ctrl_for_facts(
+    boot0: u32,
+    device_id: u16,
+    set: impl FnOnce(&mut GpuFacts),
+    cmd: u32,
+    buf: &mut [u8],
+) -> u32 {
+    let mut gpu = v100(0);
+    gpu.card.pci_info.device_id = device_id;
+    let mut facts = GpuFacts::new(boot0, (u32::from(device_id) << 16) | 0x10de, 0, 0xa1);
+    set(&mut facts);
+    gpu.facts = Some(facts);
+    let mut node = Box::new(Node::new());
+    node.gpus.add(gpu).unwrap();
+    node.gpus.open(0).unwrap();
+
+    let who = caller(1, true, 1);
+    let alloc = |node: &mut Node, parent: u32, class: u32, p: &[u8]| -> (u32, u32) {
+        let mut req = [0u8; 0x30];
+        req[0..4].copy_from_slice(&parent.to_le_bytes());
+        req[4..8].copy_from_slice(&parent.to_le_bytes());
+        req[12..16].copy_from_slice(&class.to_le_bytes());
+        if !p.is_empty() {
+            req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+            req[24..28].copy_from_slice(&(p.len() as u32).to_le_bytes());
+        }
+        let call = Call {
+            caller: who,
+            escape: escape::RM_ALLOC,
+            control_node: true,
+        };
+        let mut vec = p.to_vec();
+        let (rc, top) = escape_call(node, &call, &req, &mut vec);
+        assert_eq!(rc, 0);
+        (word(&top, 40), word(&top, 8))
+    };
+    let (res, h_client) = alloc(&mut node, 0, 0x41, &[]);
+    assert_eq!(res, 0);
+    let mut dev_p = [0u8; 0x28];
+    dev_p[0..4].copy_from_slice(&0u32.to_le_bytes());
+    let (res, h_dev) = alloc(&mut node, h_client, CLASS_DEVICE, &dev_p);
+    assert_eq!(res, 0);
+    let (res, h_sub) = alloc(&mut node, h_dev, CLASS_SUBDEVICE, &[0u8; 4]);
+    assert_eq!(res, 0);
+
+    let mut req = [0u8; 0x20];
+    req[0..4].copy_from_slice(&h_client.to_le_bytes());
+    req[4..8].copy_from_slice(&h_sub.to_le_bytes());
+    req[8..12].copy_from_slice(&cmd.to_le_bytes());
+    req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+    req[24..28].copy_from_slice(&(buf.len() as u32).to_le_bytes());
+    let call = Call {
+        caller: who,
+        escape: escape::RM_CONTROL,
+        control_node: true,
+    };
+    let mut vec = buf.to_vec();
+    let (rc, top) = escape_call(&mut node, &call, &req, &mut vec);
+    assert_eq!(rc, 0);
+    buf.copy_from_slice(&vec);
+    word(&top, 28)
+}
+
+/// Stock 580.178.04 GTX 1060 (`0x1360_00a1`, `10de:1c03`) returns `NV_ERR_NOT_SUPPORTED` (`0x56`)
+/// for `0x2080012f` [O], matching `_nv031075rm+0x706..+0x82c` when the VBIOS ECC gate is clear [D].
+#[test]
+fn ecc_status_not_supported_when_vbios_ecc_gate_is_clear() {
+    for (boot0, device_id) in [
+        (0x1320_00a1u32, 0x1b06u16),
+        (0x1360_00a1, 0x1c03),
+        (0x1240_00a1, 0x13c2),
+    ] {
+        for ecc_enabled in [true, false] {
+            let mut reply = [0xa5u8; 1464];
+            let st = subdevice_ctrl_for_facts(
+                boot0,
+                device_id,
+                |f| {
+                    f.ecc_enabled = ecc_enabled;
+                    f.props.vbios_ecc_capable = Some(false);
+                },
+                0x2080_012f,
+                &mut reply,
+            );
+            assert_eq!(st, status::NOT_SUPPORTED.0, "boot0 {boot0:#x}");
+            assert!(reply.iter().all(|&b| b == 0), "boot0 {boot0:#x}");
+        }
+    }
+}
+
+#[test]
+fn ecc_status_keeps_prior_reply_without_a_clear_vbios_ecc_gate() {
+    for gate in [Some(true), None] {
+        let mut reply = [0u8; 1464];
+        let st = subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |f| {
+                f.ecc_enabled = true;
+                f.props.vbios_ecc_capable = gate;
+            },
+            0x2080_012f,
+            &mut reply,
+        );
+        assert_eq!(st, status::OK.0);
+        assert_eq!(word(&reply, 0), 0x0001_0101);
+    }
+
+    let mut reply = [0u8; 1464];
+    let st = subdevice_ctrl_for_facts(
+        0x1360_00a1,
+        0x1c03,
+        |f| {
+            f.ecc_enabled = true;
+            f.props.vbios_ecc_capable = Some(false);
+            f.props.is_virtual = true;
+        },
+        0x2080_012f,
+        &mut reply,
+    );
+    assert_eq!(st, status::OK.0);
+    assert_eq!(word(&reply, 0), 0x0001_0101);
+
+    for idx in [3usize, 4] {
+        let mut reply = [0u8; 1464];
+        let st = subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |f| {
+                f.ecc_enabled = true;
+                f.props.vbios_ecc_capable = Some(false);
+                f.props.simulation[idx] = true;
+            },
+            0x2080_012f,
+            &mut reply,
+        );
+        assert_eq!(st, status::OK.0, "simulation[{idx}]");
+        assert_eq!(word(&reply, 0), 0x0001_0101, "simulation[{idx}]");
+    }
+}
+
+/// Stock 580.178.04 GTX 1060 `0x2080014b` replies [O]: `OBD` -> OK `(1, 1)`, while `PWR`,
+/// `CFG`, `EEN`, `PBL` -> `NV_ERR_OBJECT_NOT_FOUND` (`0x57`).
+#[test]
+fn inforom_object_version_matches_stock_gtx_1060_when_live_inforom_scanned() {
+    let mut ir = crate::gpu::inforom_spi::LiveInfoRom::empty();
+    ir.valid = true;
+    ir.obd = Some(crate::gpu::vbios_devinit::InfoRomObd {
+        header: crate::gpu::vbios_devinit::InfoRomObjectHeader {
+            object_type: *b"OBD",
+            version: 1,
+            subversion: 1,
+            size: 128,
+            checksum: 0,
+        },
+        build_date: 0,
+        marketing_name: [0; 24],
+        serial_number: [0; 16],
+        part_number: [0; 20],
+    });
+
+    let mut obd = [b'O', b'B', b'D', 0, 0];
+    let st = subdevice_ctrl_for_facts(
+        0x1360_00a1,
+        0x1c03,
+        |f| f.props.apply_inforom(&ir),
+        0x2080_014b,
+        &mut obd,
+    );
+    assert_eq!(st, status::OK.0);
+    assert_eq!(obd, *b"OBD\x01\x01");
+
+    for tag in [*b"PWR", *b"CFG", *b"EEN", *b"PBL"] {
+        let mut req = [tag[0], tag[1], tag[2], 0, 0];
+        let st = subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |f| f.props.apply_inforom(&ir),
+            0x2080_014b,
+            &mut req,
+        );
+        assert_eq!(st, status::OBJECT_NOT_FOUND.0, "tag {tag:?}");
+        assert_eq!(req, [tag[0], tag[1], tag[2], 0, 0]);
+    }
+
+    // Without a scanned InfoROM (`inforom_valid == false`), fallback keeps prior behavior.
+    let mut ecc = [b'E', b'C', b'C', 0, 0];
+    let st = subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, 0x2080_014b, &mut ecc);
+    assert_eq!(st, status::OK.0);
+    assert_eq!(ecc, *b"ECC\x05\x00");
+}

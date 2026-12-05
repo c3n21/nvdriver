@@ -141,25 +141,31 @@ pub fn records_of(
     })
 }
 
-/// Architecture-aware class database records (Maxwell, Pascal, Volta).
+/// Architecture-aware class database records (Maxwell, Pascal, Volta, and later).
 ///
-/// Pascal GP102..GP108 (`arch[0] == 0x130 && arch[1] != 0`) expose both `PASCAL_DMA_COPY_B`
-/// (`0xc1b5`) and `PASCAL_DMA_COPY_A` (`0xc0b5`) on active copy engines (Nouveau `ce/gp102.c`,
-/// stock GP102 `#371`/`#424`). Appending `(0xc0b5, engine)` contiguously lets adjacent-dedup
-/// class lists emit it once while `engine_object` accepts `0xc0b5` on any non-stubbed CE.
+/// For Pascal GP102..GP108 (`arch[0] == 0x130 && arch[1] != 0`), 580.178.04 `_nv031028rm`
+/// builds GPU+0xd90 from `_nv030557rm` (54 generic engine-less classes) + `GPU+0x2f0`
+/// (`0x90e0`, together equal to `DESCRIPTORS[..55]`) + the chip's `GPU+0x2e8` table
+/// (`class_db_pascal`), then `_nv030181rm` skips `0xffffffff`/`ENGINE_INVALID` and
+/// `_nv031220rm` removes `0xa083` (`NVA083_GRID_DISPLAYLESS`) when `_nv030928rm` is false
+/// (non-vGPU/non-GRID boards).
 pub fn records_for_arch(arch: [u32; 3], stage: Stage) -> impl Iterator<Item = (u32, u32)> {
-    let base = records(stage).filter_map(move |(class, engine)| {
-        map_class_for_arch(arch, class).map(|mapped| (mapped, engine))
-    });
-    let extra_c0b5 = (arch[0] == 0x130 && arch[1] != 0)
-        .then(move || {
-            records(stage)
-                .filter(|(class, _)| *class == 0xc3b5)
-                .map(|(_, engine)| (0xc0b5, engine))
+    let pascal_chip = super::kernel_ce::pascal_chip_descriptors(arch);
+    let generic_and_gv100 = pascal_chip.is_none().then(move || {
+        records(stage).filter_map(move |(class, engine)| {
+            map_class_for_arch(arch, class).map(|mapped| (mapped, engine))
         })
+    });
+    let pascal = pascal_chip.map(move |chip_rows| {
+        let swept = !matches!(stage, Stage::Constructed);
+        records_of(&DESCRIPTORS[..55], stage)
+            .chain(records_of(chip_rows, stage))
+            .filter(move |(class, _)| !(swept && *class == 0xa083))
+    });
+    generic_and_gv100
         .into_iter()
-        .flatten();
-    base.chain(extra_c0b5)
+        .flatten()
+        .chain(pascal.into_iter().flatten())
 }
 
 /// `gpuGetClassList` `_nv030463rm` with a list buffer and every engine accepted: writes the
@@ -391,5 +397,36 @@ mod tests {
             .collect();
         assert!(gv100_classes.contains(&0xc3b0));
         assert!(gv100_classes.contains(&0xc3b7));
+    }
+
+    /// Stock 580.178.04 GTX 1060 (`0x1360_00a1`, 4 PCEs -> CE0..CE3 active, CE4..CE8 stubbed,
+    /// display present) 0x00800292 reply [O]: 0x69 (105) classes in GP106 table order.
+    #[test]
+    fn gp106_class_list_matches_stock_gtx_1060_reply() {
+        let mut list = [0u8; 800];
+        let count = class_list_for_arch(
+            [0x130, 6, 0xa1],
+            Stage::Loaded(PRESENT, 0x1f0),
+            200,
+            &mut list,
+        )
+        .expect("GP106 class list must succeed");
+        assert_eq!(count, 0x69);
+        let classes: Vec<u32> = (0..count as usize)
+            .map(|i| u32::from_le_bytes(list[4 * i..4 * i + 4].try_into().unwrap()))
+            .collect();
+        #[rustfmt::skip]
+        const STOCK_GP106: [u32; 105] = [
+            0xf, 0x906f, 0x90cc, 0x93, 0x83de, 0x90, 0x100, 0x101, 0xb1cc, 0xb2cc, 0x900e, 0x20,
+            0x92, 0x2, 0x80, 0x5, 0x78, 0x7e, 0x79, 0x90ce, 0x76, 0xb1, 0x82, 0x83, 0x81, 0xc2,
+            0x3f, 0x3e, 0x71, 0x0, 0x41, 0x1, 0x4, 0x2081, 0x2082, 0x2080, 0x208f, 0x30f1, 0xdb,
+            0x402c, 0x9010, 0xa0bc, 0xa0bd, 0x50, 0x90cd, 0xc1, 0xe0, 0xfe, 0x90e8, 0xda, 0xb297,
+            0x91, 0x83df, 0xc574, 0x90e0, 0x9067, 0x902d, 0x90f1, 0x844c, 0x9072, 0x90ec, 0x907f,
+            0x90e1, 0x90e7, 0x90e6, 0x9074, 0x9096, 0xa0e1, 0xa0e0, 0xc076, 0x85b6, 0xa06c,
+            0xa080, 0xa140, 0xb069, 0xb6b9, 0x60, 0x40, 0x70, 0x73, 0x7d, 0x5080, 0x50a0, 0x503b,
+            0x503c, 0x917a, 0x917b, 0x917e, 0x927c, 0x9571, 0x95a1, 0x9870, 0x987d, 0xa081,
+            0xa082, 0xa084, 0xc2b0, 0xc2b7, 0xc197, 0xc06f, 0xc1c0, 0xc0b5, 0xc1b5, 0xc572, 0xde,
+        ];
+        assert_eq!(classes.as_slice(), &STOCK_GP106);
     }
 }

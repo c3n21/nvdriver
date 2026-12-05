@@ -2620,6 +2620,11 @@ pub struct GpuProps {
     pub inforom_marketing: [u8; 24],
     pub inforom_serial: [u8; 16],
     pub inforom_part: [u8; 20],
+    /// Present InfoROM object `(tag, version, subversion)` pairs populated by `apply_inforom`.
+    pub inforom_objects: [([u8; 3], u8, u8); 10],
+    pub inforom_object_count: u8,
+    /// VBIOS ECC capability gate from BIT `'i'` token v2 byte `0x43` bit 0 (`OBJVBIOS+0x2c2` / `+0x53c`).
+    pub vbios_ecc_capable: Option<bool>,
     /// Per-GPU L2 persisting way reservation (`l2_cache`), CILP/GFXP preemption (`cilp_preempt`),
     /// Fan 2.0/3.0 PWM cooler (`fan_cooler`), and PCIe BIF/ASPM (`pcie_bif`).
     pub l2_cache: crate::gpu::l2_cache::L2CachePartition,
@@ -2662,6 +2667,9 @@ impl GpuProps {
             inforom_marketing: [0; 24],
             inforom_serial: [0; 16],
             inforom_part: [0; 20],
+            inforom_objects: [([0; 3], 0, 0); 10],
+            inforom_object_count: 0,
+            vbios_ecc_capable: None,
             l2_cache: crate::gpu::l2_cache::L2CachePartition::gv100(),
             preempt: crate::gpu::cilp_preempt::PreemptController::gv100(),
             fan: crate::gpu::fan_cooler::FanCoolerState::new(),
@@ -2679,6 +2687,7 @@ impl GpuProps {
         self.inforom_valid = false;
         self.inforom_obd_valid = false;
         self.inforom_build_date = 0;
+        self.inforom_object_count = 0;
         clear(&mut self.inforom_img_version);
         clear(&mut self.inforom_marketing);
         clear(&mut self.inforom_serial);
@@ -2688,12 +2697,41 @@ impl GpuProps {
         }
         self.inforom_valid = true;
         let _ = ir.format_image_version(&mut self.inforom_img_version);
+        let mut push_obj = |tag: [u8; 3], ver: u8, sub: u8| {
+            let idx = usize::from(self.inforom_object_count);
+            if idx < self.inforom_objects.len() {
+                self.inforom_objects[idx] = (tag, ver, sub);
+                self.inforom_object_count += 1;
+            }
+        };
+        if let Some(v) = ir.img {
+            push_obj(*b"IMG", v.header.version, v.header.subversion);
+        }
         if let Some(obd) = ir.obd {
             self.inforom_obd_valid = true;
             self.inforom_build_date = obd.build_date;
             self.inforom_marketing = obd.marketing_name;
             self.inforom_serial = obd.serial_number;
             self.inforom_part = obd.part_number;
+            push_obj(*b"OBD", obd.header.version, obd.header.subversion);
+        }
+        if let Some(v) = ir.oem {
+            push_obj(*b"OEM", v.header.version, v.header.subversion);
+        }
+        if let Some(v) = ir.ecc {
+            push_obj(*b"ECC", v.header.version, v.header.subversion);
+        }
+        if let Some(v) = ir.pbl {
+            push_obj(*b"PBL", v.header.version, v.header.subversion);
+        }
+        if let Some(v) = ir.rrl {
+            push_obj(*b"RRL", v.header.version, v.header.subversion);
+        }
+        if let Some(v) = ir.pwr {
+            push_obj(*b"PWR", v.header.version, v.header.subversion);
+        }
+        if ir.bbx_present {
+            push_obj(*b"BBX", ir.bbx_version, ir.bbx_subversion);
         }
     }
 
@@ -2706,6 +2744,9 @@ impl GpuProps {
         regs: &mut R,
         scratch: &mut crate::gpu::inforom_spi::InfoRomScanScratch,
     ) {
+        self.vbios_ecc_capable = crate::rmapi::nvml_ctrl::read_prom_vbios_ecc_capable(|addr| {
+            regs.read32(addr as u32).unwrap_or(0)
+        });
         crate::gpu::inforom_spi::scan_inforom_from_prom_with_scratch(regs, scratch);
         self.apply_inforom(&scratch.info);
     }
@@ -7632,7 +7673,14 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
             }
             CMD_GPU_GET_INFOROM_OBJECT_VERSION => {
-                crate::rmapi::nvml_ctrl::gpu_inforom_object_version(params)
+                if gpu.props.inforom_valid {
+                    crate::rmapi::nvml_ctrl::gpu_inforom_object_version_from_list(
+                        &gpu.props.inforom_objects[..usize::from(gpu.props.inforom_object_count)],
+                        params,
+                    )
+                } else {
+                    crate::rmapi::nvml_ctrl::gpu_inforom_object_version(params)
+                }
             }
             CMD_GPU_GET_INFOROM_IMAGE_VERSION => {
                 if gpu.props.inforom_valid
@@ -7910,6 +7958,20 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             }
             CMD_GPU_ECC_STATUS => {
                 clear(params);
+                // 580.178.04 `_nv031075rm` (Subdevice+0x2a8 -> `_nv057872rm` on monolithic pre-GSP
+                // RM, RM variant index 2), physical GPUs only: a VF (index 0) installs
+                // `_nv057873rm` instead, which answers from a cached copy and never reads the
+                // VBIOS gate [D]. At +0x706..+0x82c, with OBJVBIOS+0x2c2 set and bit 0 of
+                // OBJVBIOS+0x53c clear, it tests GPU+0x90e (`simulation[3]`) then GPU+0x4de2
+                // (`simulation[4]`); with both clear it returns NV_ERR_NOT_SUPPORTED (0x56),
+                // with either set it leaves the gate [D].
+                if !gpu.props.is_virtual
+                    && gpu.props.vbios_ecc_capable == Some(false)
+                    && !gpu.props.simulation[3]
+                    && !gpu.props.simulation[4]
+                {
+                    return status::NOT_SUPPORTED;
+                }
                 if gpu.ecc_enabled && params.len() >= 0xf4 {
                     // NV2080_CTRL_GPU_QUERY_ECC_UNIT_STATUS: enabled(1), scrubComplete(1), supported(1)
                     // for units 0 (FBPA), 1 (L2), 3 (L1), 4 (RF), 5 (CBU), 6 (TEX), matching 580.178.04.
