@@ -320,6 +320,7 @@ mod tests {
         rom[0x28] = 12;
         rom[0x29] = 6;
         rom[0x2a] = 1;
+        rom[0x2b] = 0u8.wrapping_sub(rom[0x20..0x2b].iter().copied().fold(0u8, u8::wrapping_add));
         // Token 'B' (0x42), version 1, data_size 22, data_ptr 0x80.
         rom[0x2c] = 0x42;
         rom[0x2d] = 1;

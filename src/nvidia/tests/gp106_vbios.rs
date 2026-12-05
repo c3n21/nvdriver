@@ -210,13 +210,16 @@ fn gp106_prom_boost_payloads_and_operating_point() {
     let p0 = pstates.state_by_id(boost.pstate_id).unwrap();
     let mut status = vec![0u8; gp107_clock_points::STATUS_BYTES];
     gp107_clock_points::serialize_status(&pts_buf, &mut status).unwrap();
-    // Populate all 255 possible status slots with a valid frequency/voltage pair
-    // at the requested boost target so gp106_boost_operating_point can resolve.
-    for idx in 0..255usize {
-        let off = 0x20 + idx * 0x1c;
-        if off + 0x1c <= status.len() {
-            status[off + 4..off + 8].copy_from_slice(&900_000u32.to_le_bytes());
-            status[off + 8..off + 10].copy_from_slice(&(boost.frequency_mhz as u16).to_le_bytes());
+    // Populate enabled VF-point status slots using the exact layout read by
+    // `gp107_clock_points::evaluated_point` (`HEADER_BYTES = 0x110`,
+    // `STATUS_RECORD_BYTES = 0xa0`, `row[0] = 3`, `row[12..14] = frequency_mhz`,
+    // `row[16..20] = voltage_uv`).
+    for idx in 0..2048usize {
+        if status[8 + idx / 8] & (1 << (idx % 8)) != 0 {
+            let off = 0x110 + idx * 0xa0;
+            status[off] = 3;
+            status[off + 12..off + 14].copy_from_slice(&(boost.frequency_mhz as u16).to_le_bytes());
+            status[off + 16..off + 20].copy_from_slice(&900_000u32.to_le_bytes());
         }
     }
     let point =
