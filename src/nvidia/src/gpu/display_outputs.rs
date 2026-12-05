@@ -58,6 +58,7 @@ pub struct BoardOutputs {
     distinct_connectors: usize,
     ccb_entries: [u32; MAX_BOARD_OUTPUTS],
     ccb_count: usize,
+    ccb_version: u8,
     dcb_flags_word: u16,
     connector_platform: Option<u32>,
 }
@@ -71,6 +72,7 @@ impl BoardOutputs {
             distinct_connectors: 0,
             ccb_entries: [0; MAX_BOARD_OUTPUTS],
             ccb_count: 0,
+            ccb_version: 0,
             dcb_flags_word: 0,
             connector_platform: None,
         }
@@ -147,7 +149,9 @@ impl BoardOutputs {
         let mut out = Self::headless();
         out.dcb_flags_word = u16::from_le_bytes([hdr[40], hdr[41]]);
         out.connector_platform = connector_platform;
-        out.ccb_count = parse_ccb_table(image, comm_ptr, &mut out.ccb_entries);
+        let (ccb_version, ccb_count) = parse_ccb_table(image, comm_ptr, &mut out.ccb_entries);
+        out.ccb_version = ccb_version;
+        out.ccb_count = ccb_count;
         let mut seen_conn_mask: u16 = 0;
 
         for i in 0..entry_count {
@@ -411,22 +415,27 @@ fn parse_connector_table(
 }
 
 /// Decodes the DCB 4.x Communication Control Block (CCB) I2C/AUX table (`_nv021802rm`).
-fn parse_ccb_table(image: &[u8], comm_ptr: usize, out: &mut [u32; MAX_BOARD_OUTPUTS]) -> usize {
+/// Returns `(ccb_version, entry_count)`.
+fn parse_ccb_table(
+    image: &[u8],
+    comm_ptr: usize,
+    out: &mut [u32; MAX_BOARD_OUTPUTS],
+) -> (u8, usize) {
     if comm_ptr == 0 || comm_ptr.saturating_add(4) > image.len() {
-        return 0;
+        return (0, 0);
     }
     let version = image[comm_ptr];
     if !(0x40..=0x42).contains(&version) {
-        return 0;
+        return (0, 0);
     }
     let hdr_size = usize::from(image[comm_ptr + 1]);
     let count = usize::from(image[comm_ptr + 2]).min(MAX_BOARD_OUTPUTS);
     let entry_size = usize::from(image[comm_ptr + 3]);
     if hdr_size < 4 || entry_size != 4 {
-        return 0;
+        return (0, 0);
     }
     let Some(start) = comm_ptr.checked_add(hdr_size) else {
-        return 0;
+        return (0, 0);
     };
     let mut parsed = 0usize;
     for (i, slot) in out.iter_mut().enumerate().take(count) {
@@ -437,7 +446,7 @@ fn parse_ccb_table(image: &[u8], comm_ptr: usize, out: &mut [u32; MAX_BOARD_OUTP
         *slot = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         parsed += 1;
     }
-    parsed
+    (version, parsed)
 }
 
 /// Owned per-output record produced by [`PascalEvoTopology::init_from_board`].
@@ -560,11 +569,15 @@ impl PascalEvoTopology {
             }
         }
 
-        // Pass 1: iterate CCB (I2C/AUX) entries; match `comm_type` 5 or 6.
+        // Pass 1: `_nv021849rm` (0x24f440): for CCB version <= 0x40, match `comm_type` 5 or 6
+        // (`0x24f46f`); for CCB version > 0x40 (`0x24f451 -> 0x24fa20`), inspect bits 4:0 (I2C)
+        // and bits 9:5 (DP AUX) and iterate all CCB entries.
         for ccb_idx in 0..board.ccb_count {
-            let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
-            if comm_type != 5 && comm_type != 6 {
-                continue;
+            if board.ccb_version <= 0x40 {
+                let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
+                if comm_type != 5 && comm_type != 6 {
+                    continue;
+                }
             }
             for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
                 let Some(out) = board.outputs[i] else {
@@ -582,11 +595,13 @@ impl PascalEvoTopology {
             }
         }
 
-        // Pass 2: iterate CCB entries again for unassigned entries (`id == 0`).
+        // Pass 2: `_nv021849rm` (0x24f580): iterate CCB entries again for unassigned entries (`id == 0`).
         for ccb_idx in 0..board.ccb_count {
-            let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
-            if comm_type != 5 && comm_type != 6 {
-                continue;
+            if board.ccb_version <= 0x40 {
+                let comm_type = (board.ccb_entries[ccb_idx] >> 24) & 0xff;
+                if comm_type != 5 && comm_type != 6 {
+                    continue;
+                }
             }
             for (i, slot) in ids.iter_mut().enumerate().take(board.count) {
                 if *slot != 0 {

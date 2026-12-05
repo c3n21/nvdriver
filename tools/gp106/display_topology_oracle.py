@@ -31,6 +31,7 @@ def build_synthetic_rom(
     *,
     conn_platform: int = 0,
     dcb_flags: int = 0x40,
+    ccb_version: int = 0x41,
 ) -> tuple[bytes, int]:
     """Construct a minimal DCB 4.1 ROM image for the 580 producer."""
     rom = bytearray(0x400)
@@ -56,7 +57,7 @@ def build_synthetic_rom(
         struct.pack_into("<II", rom, dcb_off + hdr_len + i * 8, raw_path, raw_caps)
 
     # CCB header (4 bytes) + 4-byte entries
-    rom[ccb_off + 0] = 0x41
+    rom[ccb_off + 0] = ccb_version & 0xFF
     rom[ccb_off + 1] = 4
     rom[ccb_off + 2] = len(ccb_entries)
     rom[ccb_off + 3] = 4
@@ -98,6 +99,11 @@ def dcb_path(
 
 def ccb_entry(comm_type: int, write_port: int = 0, read_port: int = 0) -> int:
     return ((comm_type & 0xFF) << 24) | ((write_port & 0x1F) << 5) | (read_port & 0x1F)
+
+
+def ccb41_entry(i2c_port: int = 0x1F, aux_port: int = 0x1F, comm_flags: int = 0x10) -> int:
+    """Raw CCB 4.1 entry: bits 4:0 = I2C port, bits 9:5 = AUX port, bits 31:24 = flags."""
+    return ((comm_flags & 0xFF) << 24) | ((aux_port & 0x1F) << 5) | (i2c_port & 0x1F)
 
 
 def conn_entry(kind: int, location: int = 0, hotplug: int = 0) -> int:
@@ -282,18 +288,18 @@ def synthetic_cases() -> list[dict]:
     rom, off = build_synthetic_rom([], [], [])
     cases.append({"name": "headless", "rom": rom, "dcb_off": off})
 
-    # 2. Single CRT (I2C 0 -> bit 0 = 0x1)
+    # 2. Single CRT (CCB 4.1 raw I2C port 0 -> bit 0 = 0x1)
     rom, off = build_synthetic_rom(
         [(dcb_path(0, 0, 0xF, 0, 1), 0)],
-        [ccb_entry(5)],
+        [ccb41_entry(i2c_port=0, aux_port=0x1F, comm_flags=0x30)],
         [conn_entry(0x00, location=0)],
     )
     cases.append({"name": "single_crt", "rom": rom, "dcb_off": off})
 
-    # 3. Single TMDS (I2C 4 -> bit 8 = 0x100)
+    # 3. Single TMDS (CCB 4.1 raw I2C port 4 -> bit 8 = 0x100)
     rom, off = build_synthetic_rom(
         [(dcb_path(2, 4, 0xF, 0, 1), 0)],
-        [ccb_entry(0)] * 4 + [ccb_entry(5)],
+        [ccb41_entry()] * 4 + [ccb41_entry(i2c_port=4, aux_port=5, comm_flags=0x10)],
         [conn_entry(0x31, location=1)],
     )
     cases.append({"name": "single_tmds", "rom": rom, "dcb_off": off})
@@ -304,13 +310,13 @@ def synthetic_cases() -> list[dict]:
             (dcb_path(6, 7, 0xF, 0, 2), 0),
             (dcb_path(2, 7, 0xF, 0, 2), 0),
         ],
-        [ccb_entry(0)] * 7 + [ccb_entry(6)],
+        [ccb41_entry()] * 7 + [ccb41_entry(i2c_port=7, aux_port=1, comm_flags=0x10)],
         [conn_entry(0x46, location=0)],
         conn_platform=0x20,
     )
     cases.append({"name": "paired_dp_tmds", "rom": rom, "dcb_off": off})
 
-    # 5. Multi-port board with out-of-order I2C indices (4, 9, 6, 7)
+    # 5. Multi-port board with out-of-order I2C indices (4, 9, 6, 7) using raw CCB 4.1 entries
     rom, off = build_synthetic_rom(
         [
             (dcb_path(2, 4, 0xF, 0, 1), 0),
@@ -321,16 +327,16 @@ def synthetic_cases() -> list[dict]:
             (dcb_path(2, 7, 0xF, 3, 2), 0),
         ],
         [
-            ccb_entry(0),
-            ccb_entry(0),
-            ccb_entry(0),
-            ccb_entry(0),
-            ccb_entry(5),
-            ccb_entry(0),
-            ccb_entry(5),
-            ccb_entry(6),
-            ccb_entry(6),
-            ccb_entry(6),
+            ccb41_entry(),
+            ccb41_entry(i2c_port=1, aux_port=0x1F, comm_flags=0x30),
+            ccb41_entry(i2c_port=2, aux_port=0x1F, comm_flags=0x30),
+            ccb41_entry(),
+            ccb41_entry(i2c_port=4, aux_port=5, comm_flags=0x10),
+            ccb41_entry(i2c_port=5, aux_port=6, comm_flags=0x10),
+            ccb41_entry(i2c_port=6, aux_port=0, comm_flags=0x10),
+            ccb41_entry(i2c_port=7, aux_port=1, comm_flags=0x10),
+            ccb41_entry(i2c_port=8, aux_port=2, comm_flags=0x10),
+            ccb41_entry(i2c_port=9, aux_port=3, comm_flags=0x10),
         ],
         [
             conn_entry(0x31, location=1),
@@ -341,7 +347,7 @@ def synthetic_cases() -> list[dict]:
     )
     cases.append({"name": "multi_port_out_of_order_i2c", "rom": rom, "dcb_off": off})
 
-    # 6. Connector normalization: 0x73 -> 0x74, 0x55 -> 0x31, 0x57 -> 0x46, 0x42 -> 0x40
+    # 6. Connector normalization: 0x73 -> 0x74 -> 0x46, 0x55 -> 0x31, 0x57 -> 0x46, 0x42 -> 0x40
     rom, off = build_synthetic_rom(
         [
             (dcb_path(2, 0, 0xF, 0, 1), 0),
@@ -349,7 +355,12 @@ def synthetic_cases() -> list[dict]:
             (dcb_path(2, 2, 0xF, 2, 4), 0),
             (dcb_path(6, 3, 0xF, 3, 4), 0),
         ],
-        [ccb_entry(5), ccb_entry(6), ccb_entry(5), ccb_entry(6)],
+        [
+            ccb41_entry(i2c_port=0, aux_port=0x1F, comm_flags=0x30),
+            ccb41_entry(i2c_port=1, aux_port=0, comm_flags=0x10),
+            ccb41_entry(i2c_port=2, aux_port=0x1F, comm_flags=0x30),
+            ccb41_entry(i2c_port=3, aux_port=1, comm_flags=0x10),
+        ],
         [
             conn_entry(0x55, location=0),
             conn_entry(0x57, location=1),
@@ -365,11 +376,23 @@ def synthetic_cases() -> list[dict]:
             (dcb_path(0, 0xF, 0xF, 0, 1), 0),
             (dcb_path(2, 0xF, 0xF, 1, 2), 0),
         ],
-        [ccb_entry(5)],
+        [ccb41_entry()],
         [conn_entry(0x00, location=0), conn_entry(0x31, location=0)],
         dcb_flags=0,
     )
     cases.append({"name": "no_i2c_prepass", "rom": rom, "dcb_off": off})
+
+    # 8. Legacy CCB 4.0 (comm_type 5/6 in bits 31:24)
+    rom, off = build_synthetic_rom(
+        [
+            (dcb_path(2, 0, 0xF, 0, 1), 0),
+            (dcb_path(6, 2, 0xF, 1, 2), 0),
+        ],
+        [ccb_entry(5), ccb_entry(0), ccb_entry(6)],
+        [conn_entry(0x31, location=0), conn_entry(0x46, location=1)],
+        ccb_version=0x40,
+    )
+    cases.append({"name": "ccb_v40_legacy", "rom": rom, "dcb_off": off})
 
     return cases
 
