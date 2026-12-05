@@ -50,7 +50,8 @@
           boot.kernelPackages = pkgs.linuxPackages_zen;
           boot.blacklistedKernelModules = [ "nouveau" "nvidiafb" ];
           boot.extraModulePackages = lib.optional (arm == "stock") stock.mod;
-          boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ];
+          boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ]
+            ++ lib.optional (arm == "rust") "firmware_class.path=/labfw";
           networking.hostName = "gp106-lab";
           networking.firewall.enable = false;
           documentation.enable = false;
@@ -67,6 +68,8 @@
             } // lib.optionalAttrs (arm == "rust") {
               # kernel-open/ of the nvdriver tree under test (nvidia_rs.ko built for this kernel).
               nvdriver = { source = "$LAB_NVDRIVER"; target = "/nvdriver"; };
+              # nvidia-rs/580.178.04/*.fw packs extracted from the 580 package (tools/extract_gv100_firmware.py).
+              labfw = { source = "$LAB_FIRMWARE"; target = "/labfw"; };
             };
             qemu.options = [
               "-device pcie-root-port,id=gpurp,chassis=1,slot=1"

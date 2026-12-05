@@ -41,7 +41,7 @@ printf '%s\n' "${LAB_MODPARAMS:-}" >"$res/modparams"   # read by the guest (rust
 rt=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/g106lab   # virtiofsd socket paths must stay short
 rm -rf "$rt"; mkdir -p "$rt"
 set +e
-( cd "$res" && LAB_RESULTS=$res LAB_NVDRIVER=$kernel_open TMPDIR=$rt \
+( cd "$res" && LAB_RESULTS=$res LAB_NVDRIVER=$kernel_open LAB_FIRMWARE=${LAB_FIRMWARE:-$HOME/nvdriver-ref/firmware} TMPDIR=$rt \
     timeout -k 30 900 "$vm/bin/run-gp106-lab-vm" >"$res/serial.log" 2>&1 )
 rc=$?
 set -e
