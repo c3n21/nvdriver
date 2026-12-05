@@ -347,16 +347,22 @@ impl BoardGroups {
     #[inline(never)]
     pub(super) fn from_gp106_prom(
         gpu_id: u32,
+        pci_subsystem: u32,
         fuses: &gp107_clock_vin::Fuses,
-    ) -> Result<Self, i32> {
-        let capacity = crate::gp106_vbios::prom_copy_capacity()?;
-        let mut image = ImageBuffer::allocate(capacity)?;
+    ) -> Result<Self, Result<u32, i32>> {
+        let capacity = crate::gp106_vbios::prom_copy_capacity().map_err(Err)?;
+        let mut image = ImageBuffer::allocate(capacity).map_err(Err)?;
         let (rom_len, pointers) =
-            crate::gp106_vbios::copy_prom_into(gpu_id, image.bytes_mut())?;
+            crate::gp106_vbios::copy_prom_into(gpu_id, image.bytes_mut()).map_err(Err)?;
         let rom = &image.bytes()[..rom_len];
-        let mut voltage = ImageBuffer::allocate(gp107_voltage::GROUP_BYTES)?;
-        gp107_voltage::serialize_groups(rom, voltage.bytes_mut()).map_err(errno)?;
-        let groups = Self::make_clock_groups(rom, pointers, fuses, true)?;
+        if let Err(reason) = gp106_therm::verify_policy_identity(rom, pci_subsystem) {
+            return Err(Ok(reason));
+        }
+        let mut voltage = ImageBuffer::allocate(gp107_voltage::GROUP_BYTES).map_err(Err)?;
+        gp107_voltage::serialize_groups(rom, voltage.bytes_mut())
+            .map_err(errno)
+            .map_err(Err)?;
+        let groups = Self::make_clock_groups(rom, pointers, fuses, true).map_err(Err)?;
         let therm_provider = crate::gp106_vbios::therm_provider(gpu_id);
         Ok(Self {
             voltage,

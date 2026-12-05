@@ -127,6 +127,44 @@ pub const VBIOS_TARGET_C: i32 = 83;
 pub const VBIOS_MIN_C: i32 = 60;
 pub const VBIOS_MAX_C: i32 = 92;
 
+/// Expected board identity for the hardcoded `P+0x50` thermal policy `[2]`
+/// constants above: Gigabyte GTX 1060 6GB (`1458:3716`, VBIOS `86.06.0E.00.6D`).
+/// Until a `P+0x50` binary parser is REA'd, `gp106_boost` refuses to arm on any
+/// other VBIOS version or PCI subsystem so foreign boards cannot run with
+/// wrong thermal limits.
+pub const POLICY_VBIOS_VERSION: u32 = 0x8606_0e00;
+pub const POLICY_VBIOS_OEM_VERSION: u8 = 0x6d;
+pub const POLICY_PCI_SUBSYSTEM: u32 = 0x3716_1458;
+
+/// Distinct `0x4c47_01f5` refusal codes when the VBIOS/board identity does
+/// not match the hardcoded `P+0x50` thermal policy constants.
+pub const REFUSE_BAD_VBIOS_BIT: u32 = 0x5642_0001;
+pub const REFUSE_VBIOS_VERSION_MISMATCH: u32 = 0x5642_0002;
+pub const REFUSE_SUBSYSTEM_MISMATCH: u32 = 0x5642_0003;
+
+/// Verify that `rom` (BIT `'B'` `bios_version` + `oem_version`) and
+/// `pci_subsystem` (`0x8_802c` = `(subdevice << 16) | subvendor`) match the
+/// exact board those hardcoded thermal limits came from.
+pub fn verify_policy_identity(rom: &[u8], pci_subsystem: u32) -> Result<(), u32> {
+    let bit = super::rom_bit::locate(rom, 0).map_err(|_| REFUSE_BAD_VBIOS_BIT)?;
+    if bit.status != NvStatus::OK {
+        return Err(REFUSE_BAD_VBIOS_BIT);
+    }
+    let tok =
+        super::rom_bit::find_bit_token(rom, bit.offset, super::rom_bit::BitTokenId::BiosData)
+            .map_err(|_| REFUSE_BAD_VBIOS_BIT)?
+            .ok_or(REFUSE_BAD_VBIOS_BIT)?;
+    let bios =
+        super::rom_bit::parse_bit_bios_data(rom, &tok).map_err(|_| REFUSE_BAD_VBIOS_BIT)?;
+    if bios.bios_version != POLICY_VBIOS_VERSION || bios.oem_version != POLICY_VBIOS_OEM_VERSION {
+        return Err(REFUSE_VBIOS_VERSION_MISMATCH);
+    }
+    if pci_subsystem != POLICY_PCI_SUBSYSTEM {
+        return Err(REFUSE_SUBSYSTEM_MISMATCH);
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ThermalSample {
     Ok(i32),
@@ -272,5 +310,52 @@ mod tests {
         assert!(!guard.is_tripped());
         assert_eq!(guard.sample(raw(1, 93 << 5)), ThermalSample::Trip(93));
         assert!(guard.is_tripped());
+    }
+
+    fn test_rom_with_bit_b(bios_version: u32, oem_version: u8) -> [u8; 0x100] {
+        let mut rom = [0u8; 0x100];
+        // BIT header at 0x20: 0xff 0xb8 "BIT\0", version 0x0100, header_size=12, token_size=6, token_count=1.
+        rom[0x20..0x26].copy_from_slice(&[0xff, 0xb8, 0x42, 0x49, 0x54, 0]);
+        rom[0x26..0x28].copy_from_slice(&0x0100u16.to_le_bytes());
+        rom[0x28] = 12;
+        rom[0x29] = 6;
+        rom[0x2a] = 1;
+        // Token 'B' (0x42), version 1, data_size 22, data_ptr 0x80.
+        rom[0x2c] = 0x42;
+        rom[0x2d] = 1;
+        rom[0x2e..0x30].copy_from_slice(&22u16.to_le_bytes());
+        rom[0x30..0x32].copy_from_slice(&0x0080u16.to_le_bytes());
+        rom[0x80..0x84].copy_from_slice(&bios_version.to_le_bytes());
+        rom[0x84] = oem_version;
+        rom
+    }
+
+    #[test]
+    fn policy_identity_accepts_exact_board_and_refuses_others() {
+        let rom = test_rom_with_bit_b(POLICY_VBIOS_VERSION, POLICY_VBIOS_OEM_VERSION);
+        assert_eq!(verify_policy_identity(&rom, POLICY_PCI_SUBSYSTEM), Ok(()));
+
+        let wrong_ver = test_rom_with_bit_b(0x8606_0e01, POLICY_VBIOS_OEM_VERSION);
+        assert_eq!(
+            verify_policy_identity(&wrong_ver, POLICY_PCI_SUBSYSTEM),
+            Err(REFUSE_VBIOS_VERSION_MISMATCH)
+        );
+
+        let wrong_oem = test_rom_with_bit_b(POLICY_VBIOS_VERSION, 0x6e);
+        assert_eq!(
+            verify_policy_identity(&wrong_oem, POLICY_PCI_SUBSYSTEM),
+            Err(REFUSE_VBIOS_VERSION_MISMATCH)
+        );
+
+        assert_eq!(
+            verify_policy_identity(&rom, 0x1234_1458),
+            Err(REFUSE_SUBSYSTEM_MISMATCH)
+        );
+
+        let no_bit = [0u8; 0x100];
+        assert_eq!(
+            verify_policy_identity(&no_bit, POLICY_PCI_SUBSYSTEM),
+            Err(REFUSE_BAD_VBIOS_BIT)
+        );
     }
 }

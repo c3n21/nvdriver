@@ -191,7 +191,9 @@ fn gp106_prom_boost_payloads_and_operating_point() {
     assert_eq!(ctrl_buf[4], 0);
     assert_eq!(&ctrl_buf[8..12], &[0, 0, 0, 0]);
 
-    // 3. Thermal guard from VBIOS provider + policy thresholds (83/92 C).
+    // 3. Thermal guard from VBIOS provider + policy identity/thresholds (83/92 C).
+    gp106_therm::verify_policy_identity(image, gp106_therm::POLICY_PCI_SUBSYSTEM)
+        .expect("board VBIOS matches 86.06.0E.00.6D + 1458:3716");
     let thermal = ClockThermal::from_rom_translated(image, got.pointers).unwrap();
     let provider = thermal
         .priority_provider(gp106_therm::GPU_CHANNEL_TYPE)

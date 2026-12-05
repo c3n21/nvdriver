@@ -50,7 +50,7 @@ Evidence tags:
 | `0x4c47_01f2` | Verified target logic-rail voltage in mV |
 | `0x4c47_01f3` | Thermal guard state: `1` = armed (`max=92 °C`), `2` = tripped on overtemperature, `3` = tripped on PMU/sensor fault, `0` = disarmed & restored at teardown |
 | `0x4c47_01f4` | Thermal guard trip temperature (°C) or `NvStatus` on sensor read fault |
-| `0x4c47_01f5` | GP106 boost failure reason (`NvStatus` or negative errno) |
+| `0x4c47_01f5` | GP106 boost failure or refusal reason (`0x5642_0001` = bad BIT `'B'`, `0x5642_0002` = VBIOS version != `86.06.0E.00.6D`, `0x5642_0003` = PCI subsystem != `1458:3716`, else `NvStatus` or negative errno) |
 
 ---
 

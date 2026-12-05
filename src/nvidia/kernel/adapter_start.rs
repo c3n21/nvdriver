@@ -2636,7 +2636,11 @@ fn try_gp106_pmu_session(
             unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_ADMIT, 1) };
             let (firmware, board) = match gp107_firmware::prepare_gp106_boost(lease, shadow) {
                 Ok(prepared) => prepared,
-                Err(error) => {
+                Err(Ok(reason)) => {
+                    unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, reason) };
+                    return Ok(false);
+                }
+                Err(Err(error)) => {
                     unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
                     return Ok(false);
                 }
