@@ -48,7 +48,7 @@ pub struct GpuTable {
     /// themselves never move: copying them is lowered to memcpy calls, which the kernel
     /// build of this crate cannot link.
     order: [u8; MAX_GPUS],
-    /// `NVreg_ImexChannelCount` where IMEX channels exist; 0 otherwise.
+    /// `NVreg_ImexChannelCount` where IMEX channels exist; stock Linux defaults to 2048.
     pub imex_channels: u32,
     /// Configurable PCIe P2P override (`force_p2p`, default `0x11`; `0x211` opts into Atomics).
     pub force_p2p: u32,
@@ -60,7 +60,7 @@ impl GpuTable {
         Self {
             gpus: [None; MAX_GPUS],
             order: [NO_SLOT; MAX_GPUS],
-            imex_channels: 0,
+            imex_channels: 2048,
             force_p2p: crate::rmapi::client::FORCE_P2P_DEFAULT,
             props: SystemProps::new(),
         }
@@ -159,7 +159,8 @@ impl GpuTable {
                 subdevice_instance: 0,
                 board_id: gpu.card.gpu_id,
                 numa_id: INVALID_ID,
-                sli_status: 0,
+                // `_nv000797rm` (`0x8ac50`): single-GPU attach sets `GPU+0x1e50 |= 1`.
+                sli_status: 1,
                 flags: IdFlags::default(),
             });
         }
@@ -532,5 +533,38 @@ mod tests {
         assert_eq!(table.open(0), Ok(()));
         assert_eq!(table.release(0), Some(0xb300));
         assert_eq!(table.release(0), None);
+    }
+
+    #[test]
+    fn features_and_single_gpu_sli_status_match_580_defaults() {
+        let mut table = GpuTable::new();
+        assert_eq!(table.imex_channel_count(), 2048);
+        let mut feat = [0u8; 4];
+        assert_eq!(crate::rmapi::client::features(&table, &mut feat), status::OK);
+        assert_eq!(u32::from_le_bytes(feat), 0x9);
+
+        let gpu = Gpu {
+            card: card(0x01, 0),
+            extra: 0,
+            excluded: false,
+            attached: None,
+            facts: None,
+            opens: 0,
+        };
+        assert_eq!(table.add(gpu), Ok(0));
+        assert_eq!(table.open(0), Ok(()));
+
+        let mut id40 = [0u8; 40];
+        id40[0..4].copy_from_slice(&0x0100u32.to_le_bytes());
+        assert_eq!(crate::rmapi::client::id_info(&table, &mut id40), status::OK);
+        assert_eq!(u32::from_le_bytes(id40[0x18..0x1c].try_into().unwrap()), 1);
+
+        let mut id32 = [0u8; 32];
+        id32[0..4].copy_from_slice(&0x0100u32.to_le_bytes());
+        assert_eq!(
+            crate::rmapi::client::id_info_v2(&table, &mut id32),
+            status::OK
+        );
+        assert_eq!(u32::from_le_bytes(id32[0x10..0x14].try_into().unwrap()), 1);
     }
 }

@@ -3497,6 +3497,18 @@ fn bus_info_lookup(gpu_id: u32, idx: u32) -> Option<u32> {
     })
 }
 
+/// 0x208f1105 (`_nv022589rm` -> `_nv037399rm` [D], 8 bytes): on GP106 where `OBJINFOROM`
+/// (`GPU+0x22e0`) is present, `_nv037399rm` sets `+0x0 = 2`, `+0x4 = 0`, and returns `OK`.
+#[inline(never)]
+fn diag_1105_pascal(params: &mut [u8]) -> NvStatus {
+    if params.len() < 8 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    put(params, 0, 2);
+    put(params, 4, 0);
+    status::OK
+}
+
 /// 0x20801823 `NV2080_CTRL_CMD_BUS_GET_INFO_V2` (`_nv057427rm` -> `_nv029319rm` [D], 420 bytes).
 pub fn bus_info_v2(gpu_id: u32, params: &mut [u8]) -> NvStatus {
     let count = get(params, 0) as usize;
@@ -8531,7 +8543,12 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     };
                     put(params, 8 + 16 * i, pct);
                 }
-                put(params, 0x488, 166_667); // samplingPeriodUs
+                let sampling_period_us = if gpu.is_pascal_non_gp100() {
+                    167_000
+                } else {
+                    166_667
+                };
+                put(params, 0x488, sampling_period_us); // samplingPeriodUs
                 put(params, 0x48c, 1); // bValid
                 status::OK
             }
@@ -9407,6 +9424,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 }
                 status::OK
             }
+            ctrl_ext8::CMD_DIAG_1105 if gpu.is_pascal_non_gp100() => diag_1105_pascal(params),
             _ => ctrl_ext::dispatch(method.id, params)
                 .or_else(|| ctrl_ext2::dispatch(method.id, params))
                 .or_else(|| ctrl_ext3::dispatch(method.id, params))

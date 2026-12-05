@@ -9004,6 +9004,46 @@ fn gp106_perf_boost_non_runtime_and_info_nvlink_match_stock() {
     assert_eq!(get(&mat, 72), 0);
 }
 
+#[test]
+fn gp106_diag_1105_and_perf_utilization_v2_sampling_period() {
+    // 0x208f1105 (8 bytes): GP106 returns OK with +0x0 = 2, +0x4 = 0; GV100 stays NOT_SUPPORTED.
+    let mut p1105 = [0xffu8; 8];
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x208f_1105, &mut p1105),
+        status::OK.0
+    );
+    assert_eq!(get(&p1105, 0), 2);
+    assert_eq!(get(&p1105, 4), 0);
+
+    let mut gv_p1105 = [0u8; 8];
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, 0x208f_1105, &mut gv_p1105),
+        status::NOT_SUPPORTED.0
+    );
+
+    // 0x2080a097 (1168 bytes): GP106 samplingPeriodUs (+0x488) is 167_000 (0x28c58); GV100 is 166_667.
+    let mut p_a097 = [0u8; 1168];
+    put(&mut p_a097, 0, 2);
+    put(&mut p_a097, 4, 0x1000);
+    put(&mut p_a097, 0x14, 0x10);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_a097, &mut p_a097),
+        status::OK.0
+    );
+    assert_eq!(get(&p_a097, 0x488), 167_000);
+    assert_eq!(get(&p_a097, 0x48c), 1);
+
+    let mut gv_a097 = [0u8; 1168];
+    put(&mut gv_a097, 0, 2);
+    put(&mut gv_a097, 4, 0x1000);
+    put(&mut gv_a097, 0x14, 0x10);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, 0x2080_a097, &mut gv_a097),
+        status::OK.0
+    );
+    assert_eq!(get(&gv_a097, 0x488), 166_667);
+}
+
 /// Little-endian dword accessors for control parameter buffers in the tests below.
 fn put(params: &mut [u8], offset: usize, value: u32) {
     params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
