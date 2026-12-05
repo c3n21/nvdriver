@@ -2136,6 +2136,18 @@ pub(crate) unsafe fn activate_legacy_runtime(
             facts.vram_total_bytes = total_vram;
             if let Some(resources) = graphics {
                 facts.gr_fs = Some(resources.floorsweeping);
+                if profile.id.is_pascal()
+                    && profile.id != nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp100
+                {
+                    unsafe extern "C" {
+                        fn nv_rs_gp106_pmu() -> bool;
+                    }
+                    if unsafe { nv_rs_gp106_pmu() } {
+                        if let Some([tag, key]) = resources.pmu_build {
+                            facts.short_name.set_build_keys(tag, key);
+                        }
+                    }
+                }
             }
             facts.uuid = nv_rs_core::rmapi::gpu::try_compute_gpu_uuid_from_fuses(try_rd)
                 .unwrap_or([core::hint::black_box(0u8); 16]);

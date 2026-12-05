@@ -9349,6 +9349,35 @@ fn gp106_m2j_live_controls() {
     assert_eq!(get(&vmode, 0), 2);
 }
 
+#[test]
+fn gp106_short_name_wiring_gate() {
+    let mut gp106 = GpuFacts::new(0x1360_00a1);
+    gp106.pci_device_id = 0x1c03_10de;
+    let mut out = [0u8; 64];
+    // Unloaded (e.g. gp106_pmu=0): keeps today's reply.
+    assert_eq!(gpu_short_name_string_for_gpu(&mut gp106, &mut out), status::OK);
+    assert_eq!(&out[..6], b"GP10x\0");
+
+    // GP100 is excluded from the Pascal non-GP100 gate even if keys are set.
+    let mut gp100 = GpuFacts::new(0x1300_00a1);
+    gp100.pci_device_id = 0x15f8_10de;
+    let v0 = &crate::gpu::short_name_vectors::VECTORS[0];
+    gp100.short_name.set_build_keys(v0.tag, v0.key);
+    assert_eq!(gpu_short_name_string_for_gpu(&mut gp100, &mut out), status::OK);
+    assert_eq!(&out[..6], b"GP100\0");
+
+    // GP106 with keys loaded exercises the Table 1 lookup (wrong key -> 0x1f).
+    gp106.short_name.set_build_keys(v0.tag, v0.key);
+    assert_eq!(
+        gpu_short_name_string_for_gpu(&mut gp106, &mut out),
+        NvStatus(v0.expected_status)
+    );
+    assert_eq!(
+        gp106.short_name.stage,
+        crate::gpu::short_name::ShortNameStage::Unloaded
+    );
+}
+
 /// Little-endian dword accessors for control parameter buffers in the tests below.
 fn put(params: &mut [u8], offset: usize, value: u32) {
     params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());

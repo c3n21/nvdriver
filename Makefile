@@ -79,6 +79,8 @@ check-maintainer:
 	cd $(ROOT) && python3 tools/generate_thread_timeout_oracle.py --check
 	cd $(ROOT) && tools/generate_pf_board_ids.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/generate_pascal_device_names.py --check
+	cd $(ROOT) && $(REA_PYTHON) tools/generate_short_name_table.py --check
+	cd $(ROOT) && $(REA_PYTHON) tools/gp106/short_name_oracle.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_gpu_timer_binary.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_gpu_timer_low_binary.py --check
 	cd $(ROOT) && $(REA_PYTHON) tools/check_gpu_timer_delay_binary.py --check

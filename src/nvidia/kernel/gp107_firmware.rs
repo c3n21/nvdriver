@@ -2579,6 +2579,7 @@ impl ActiveAcrCycle {
             global_bytes: self.state.global_bytes as u64,
             graphics_runlist: channel.runlist,
             floorsweeping: self.state.floorsweeping.ok_or(-5)?,
+            pmu_build: self.pmu.as_ref().and_then(|pmu| pmu.get_ref().build_keys()),
         })
     }
 
@@ -2672,6 +2673,7 @@ pub(crate) struct Gp107RuntimeResources {
     global_bytes: u64,
     pub(crate) graphics_runlist: u32,
     pub(crate) floorsweeping: nv_rs_core::rmapi::gpu::GrFloorsweeping,
+    pub(crate) pmu_build: Option<[[u8; 16]; 2]>,
 }
 
 impl Gp107RuntimeResources {
