@@ -133,3 +133,7 @@ Each entry is written before the run and completed after it.
   01b5=-5 (original error now logged first), 01ff=0 (baseline restore SUCCEEDED, so the safety gap is closed), 01b6=0x40
   (verify_clock_state fails even after a successful restore, so its GP107 register expectations are likely wrong for GP106).
   Sent back: REA of 580's GP106 NAFLL read path (FLL ids 0/2/3/4).
+- Attempt 3 (2d486670): 01f8 sub-codes + verify_clock_state_gp106:
+- **Outcome [HW-own] (20261205-150835):** host clean. verify_clock_state_gp106 now passes (no 01b6). Failing check: 01f8=0x02300001,
+  the GP107 "FLL lock enabled" precondition on FLL id 3 (GPC0), whose control reads 0x1. After the clean failure the GPU still
+  did not register (no fallback to the non-boost runtime). Sent back: REA of 580's GP106 NAFLL state precondition + clean fallback.
