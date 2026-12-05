@@ -77,6 +77,32 @@ pub(super) fn verify_clock_state(
     Ok(())
 }
 
+/// GP106 baseline verification: `VOLT_LOAD`/`CLK_LOAD`/`VFE_LOAD` can
+/// legitimately initialize NAFLL control/mode bits from their pre-PMU boot
+/// state, so compare PWM_VID (`0x20340`/`0x20344`) and the 9-bit NAFLL request
+/// frequency coefficients (`(reg >> 4) & 0x1ff`) against `state`, logging any
+/// mismatching word (`0x4c47_01b7` actual, `0x4c47_01b4` expected).
+#[inline(never)]
+fn verify_clock_state_gp106(
+    io: &mut PmuIo<'_, '_>,
+    state: &[u32; 10],
+) -> Result<(), NvStatus> {
+    let observed = read_clock_state(io.aperture.guard)?;
+    for (index, (&actual, &expected)) in observed.iter().zip(state).enumerate() {
+        let mismatch = match index {
+            0 | 1 => actual != expected,
+            3 | 5 | 7 | 9 => ((actual >> 4) & 0x1ff) != ((expected >> 4) & 0x1ff),
+            _ => false,
+        };
+        if mismatch {
+            io.note(0x4c47_01b7, ((index as u32) << 24) | (actual & 0xff_ffff));
+            io.note(0x4c47_01b4, ((index as u32) << 24) | (expected & 0xff_ffff));
+            return Err(INVALID_STATE);
+        }
+    }
+    Ok(())
+}
+
 const GATING_REGISTERS: [u32; 4] = [
     pmu_ls_start::GATING_FIRST[0].0,
     pmu_ls_start::GATING_FIRST[1].0,
@@ -676,18 +702,72 @@ impl BoardGroups {
 
     #[inline(never)]
     fn read_fll_requests(io: &mut PmuIo<'_, '_>, fll: &[u8]) -> Result<FllClocks, NvStatus> {
+        Self::read_fll_requests_checked(io, fll, false)
+    }
+
+    #[inline(never)]
+    fn read_fll_requests_checked(
+        io: &mut PmuIo<'_, '_>,
+        fll: &[u8],
+        note_detail: bool,
+    ) -> Result<FllClocks, NvStatus> {
         // Controller IDs 3, 4, 2 and 0 in the signed GP107 firmware's
         // register table. Match the class-04 descriptors before sampling.
-        let read = |io: &mut PmuIo<'_, '_>, domain, id, base| {
-            let scale = gp107_clock_fll::frequency_scale(fll, domain, Some(id))?;
-            let control = super::read_pri_status(io.aperture.guard, base).map_err(|_| IO_ERROR)?;
-            let request =
-                super::read_pri_status(io.aperture.guard, base + 0x58).map_err(|_| IO_ERROR)?;
+        let read = |io: &mut PmuIo<'_, '_>, domain, id: u8, base| {
+            let scale = gp107_clock_fll::frequency_scale(fll, domain, Some(id)).inspect_err(|s| {
+                if note_detail {
+                    io.note(
+                        0x4c47_01f8,
+                        0x0100_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
+                    );
+                }
+            })?;
+            let control = super::read_pri_status(io.aperture.guard, base)
+                .map_err(|_| IO_ERROR)
+                .inspect_err(|s| {
+                    if note_detail {
+                        io.note(
+                            0x4c47_01f8,
+                            0x0600_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
+                        );
+                    }
+                })?;
+            let request = super::read_pri_status(io.aperture.guard, base + 0x58)
+                .map_err(|_| IO_ERROR)
+                .inspect_err(|s| {
+                    if note_detail {
+                        io.note(
+                            0x4c47_01f8,
+                            0x0700_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
+                        );
+                    }
+                })?;
             let coefficient = ((request >> 4) & 0x1ff) as u16;
-            if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED
-                || coefficient == 0
-                || !matches!((request >> 2) & 3, 1 | 3)
-            {
+            if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED {
+                if note_detail {
+                    io.note(
+                        0x4c47_01f8,
+                        0x0200_0000 | (u32::from(id) << 20) | (control & 0xf_ffff),
+                    );
+                }
+                return Err(INVALID_STATE);
+            }
+            if coefficient == 0 {
+                if note_detail {
+                    io.note(
+                        0x4c47_01f8,
+                        0x0300_0000 | (u32::from(id) << 20) | (request & 0xf_ffff),
+                    );
+                }
+                return Err(INVALID_STATE);
+            }
+            if !matches!((request >> 2) & 3, 1 | 3) {
+                if note_detail {
+                    io.note(
+                        0x4c47_01f8,
+                        0x0400_0000 | (u32::from(id) << 20) | (request & 0xf_ffff),
+                    );
+                }
                 return Err(INVALID_STATE);
             }
             scale
@@ -696,7 +776,11 @@ impl BoardGroups {
                 .ok_or(INVALID_STATE)
         };
         let gpc_khz = read(io, GPC2CLK, 3, FLL_BASES[0])?;
-        if gpc_khz != read(io, GPC2CLK, 4, FLL_BASES[1])? {
+        let gpc1_khz = read(io, GPC2CLK, 4, FLL_BASES[1])?;
+        if gpc_khz != gpc1_khz {
+            if note_detail {
+                io.note(0x4c47_01f8, 0x0500_0000 | (gpc1_khz & 0xff_ffff));
+            }
             return Err(INVALID_STATE);
         }
         Ok(FllClocks {
@@ -1035,16 +1119,22 @@ impl Session {
         let baseline = read_clock_state(io.aperture.guard)
             .map_err(|status| StartError::Init(errno(status)))?;
         let mut vfe_touched = false;
+        let mut hardware_touched = false;
         let is_gp106 = board.clock.is_gp106;
-        let result =
-            Self::configure_runtime_clock(&mut io, &mut self.transport, board, &mut vfe_touched);
+        let result = Self::configure_runtime_clock(
+            &mut io,
+            &mut self.transport,
+            board,
+            &mut vfe_touched,
+            &mut hardware_touched,
+        );
         match result {
             Ok(clock) => Ok(clock),
             Err(error) => {
                 // Always log the original error before cleanup so a cleanup
                 // failure (0x4c47_01b6) cannot hide it.
                 io.note(0x4c47_01b5, error as u32);
-                if is_gp106 && vfe_touched {
+                if is_gp106 && hardware_touched {
                     Self::restore_gp106_baseline(&mut io, &mut self.transport, &baseline);
                 }
                 let cleanup = if vfe_touched {
@@ -1052,8 +1142,13 @@ impl Session {
                 } else {
                     Ok(())
                 };
-                let cleanup =
-                    cleanup.and_then(|()| verify_clock_state(io.aperture.guard, &baseline));
+                let cleanup = cleanup.and_then(|()| {
+                    if is_gp106 {
+                        verify_clock_state_gp106(&mut io, &baseline)
+                    } else {
+                        verify_clock_state(io.aperture.guard, &baseline)
+                    }
+                });
                 if let Err(status) = cleanup {
                     io.note(0x4c47_01b6, status.0);
                     return Err(StartError::Stop(errno(status)));
@@ -1135,6 +1230,7 @@ impl Session {
         transport: &mut pmu_fbq::Transport,
         board: &BoardGroups,
         vfe_touched: &mut bool,
+        _hardware_touched: &mut bool,
     ) -> Result<RuntimeClock, i32> {
         let tables = board.load_tables(io, transport).map_err(errno)?;
         let mut status = ImageBuffer::allocate(gp107_clock_points::STATUS_BYTES)?;
@@ -1169,11 +1265,8 @@ impl Session {
                 io.note(0x4c47_01f7, s.0);
             }
         })?;
-        let initial = BoardGroups::read_fll_requests(io, tables.fll).inspect_err(|s| {
-            if tables.is_gp106 {
-                io.note(0x4c47_01f8, s.0);
-            }
-        })?;
+        let initial =
+            BoardGroups::read_fll_requests_checked(io, tables.fll, tables.is_gp106)?;
         let logic_uv = BoardGroups::read_logic_voltage(io, transport).inspect_err(|s| {
             if tables.is_gp106 {
                 io.note(0x4c47_01f9, s.0);
