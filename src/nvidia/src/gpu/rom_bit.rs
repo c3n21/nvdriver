@@ -535,6 +535,24 @@ pub fn parse_bit_display_ptrs(
         tmds_info_table_ptr: rd_u32(4),
     })
 }
+/// Test helper: a hand-built ROM with its BIT header at offset 0 is "not found"
+/// (offset 0 is `locate`'s sentinel, as in the original reader). Appends a copy
+/// of the header and token entries at a non-zero offset; token data pointers
+/// are absolute, so they stay valid.
+#[cfg(test)]
+pub(crate) fn relocate_test_bit_header(rom: &mut alloc_vec::Vec<u8>) {
+    let header = usize::from(rom[8]);
+    let entries = usize::from(rom[9]) * usize::from(rom[10]);
+    let block = rom[..header + entries].to_vec();
+    let at = (rom.len() + 0xf) & !0xf;
+    rom.resize(at, 0);
+    rom.extend_from_slice(&block);
+}
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+use std::vec as alloc_vec;
+
 #[cfg(test)]
 mod tests {
     use super::*;
