@@ -74,7 +74,10 @@ impl Drop for ImageBuffer {
     }
 }
 
-use nv_rs_core::{gp10x_firmware_file, gpu::legacy_hal::chip::ChipId};
+use nv_rs_core::{
+    gp10x_firmware_file,
+    gpu::{gp10x_pmu_admission as admission, legacy_hal::chip::ChipId},
+};
 
 struct Graphics {
     boot: FirmwareBytes,
@@ -237,15 +240,17 @@ unsafe fn prepare_image(
             ],
         )?;
         let (shadow, load_ucode) = if let Some(registers) = pmu {
+            let set = admission::firmware(chip).ok_or(-22)?;
             (
                 compose_pmu_shadow(
                     pci,
+                    set,
                     fecs.borrow(),
                     gpccs.borrow(),
                     registers,
                     protected_address,
                 )?,
-                request_nvidia_acr(pci)?,
+                request_nvidia_acr(pci, set.acr_pack)?,
             )
         } else {
             let descriptor = FirmwareBytes::request(pci, gp10x_firmware_file!(chip, "sec2/desc-1"))?;
@@ -299,13 +304,12 @@ unsafe fn prepare_image(
 }
 
 #[inline(never)]
-unsafe fn request_nvidia_acr(pci: *mut c_void) -> Result<LoadUcode, i32> {
+unsafe fn request_nvidia_acr(pci: *mut c_void, name: &'static [u8]) -> Result<LoadUcode, i32> {
     unsafe {
-        let loaded = LoadedPack::request_named(pci, b"nvidia-rs/580.178.04/gp107-acr.fw\0")
-            .map_err(|error| match error {
-                firmware_pack::Error::Request(errno) => errno,
-                firmware_pack::Error::Format(_) => -22,
-            })?;
+        let loaded = LoadedPack::request_named(pci, name).map_err(|error| match error {
+            firmware_pack::Error::Request(errno) => errno,
+            firmware_pack::Error::Format(_) => -22,
+        })?;
         let pack = loaded.pack().map_err(|_| -22)?;
         let mut records =
             ImageBuffer::allocate(SIGNED_ACR_RECORDS.iter().map(|entry| entry.1).sum())?;
@@ -349,28 +353,28 @@ fn decode_firmware_record(pack: &Pack<'_>, descriptor: u32) -> Result<Firmware, 
 #[inline(never)]
 unsafe fn compose_pmu_shadow(
     pci: *mut c_void,
+    set: admission::PmuFirmwareSet,
     fecs: GraphicsFirmware<'_>,
     gpccs: GraphicsFirmware<'_>,
     registers: PmuFirmwareRegisters,
     protected: u64,
 ) -> Result<ImageBuffer, i32> {
     unsafe {
-        let loaded = LoadedPack::request_named(pci, b"nvidia-rs/580.178.04/gp107-pmu.fw\0")
-            .map_err(|error| match error {
-                firmware_pack::Error::Request(errno) => errno,
-                firmware_pack::Error::Format(_) => -22,
-            })?;
+        let loaded = LoadedPack::request_named(pci, set.pmu_pack).map_err(|error| match error {
+            firmware_pack::Error::Request(errno) => errno,
+            firmware_pack::Error::Format(_) => -22,
+        })?;
         let pack = loaded.pack().map_err(|_| -22)?;
-        if pack.len() != 12 {
+        if pack.len() as usize != admission::PMU_PACK_RECORDS {
             return Err(-22);
         }
         let mut shadow = ImageBuffer::allocate(PMU_REGION_BYTES as usize)?;
-        let pmu_layout = decode_firmware_record(&pack, 0x114f680)?;
-        let pmu_image = decode_firmware_record(&pack, 0x114f698)?;
-        let pmu_signature = decode_firmware_record(&pack, 0x114b120)?;
-        let sec2_layout = decode_firmware_record(&pack, 0x1153b08)?;
-        let sec2_image = decode_firmware_record(&pack, 0x1153af0)?;
-        let sec2_signature = decode_firmware_record(&pack, 0x1153b20)?;
+        let pmu_layout = decode_firmware_record(&pack, admission::PMU_LAYOUT)?;
+        let pmu_image = decode_firmware_record(&pack, admission::PMU_IMAGE)?;
+        let pmu_signature = decode_firmware_record(&pack, admission::PMU_SIGNATURE)?;
+        let sec2_layout = decode_firmware_record(&pack, admission::SEC2_LAYOUT)?;
+        let sec2_image = decode_firmware_record(&pack, admission::SEC2_IMAGE)?;
+        let sec2_signature = decode_firmware_record(&pack, admission::SEC2_SIGNATURE)?;
         let controllers = PmuWprClients {
             pmu: PmuFirmware {
                 layout: pmu_layout.bytes().ok_or(-22)?,
@@ -387,6 +391,7 @@ unsafe fn compose_pmu_shadow(
         };
         let used = compose_full_pmu(
             &pack,
+            set,
             fecs,
             gpccs,
             controllers,
@@ -404,6 +409,7 @@ unsafe fn compose_pmu_shadow(
 #[inline(never)]
 fn compose_full_pmu(
     pack: &Pack<'_>,
+    set: admission::PmuFirmwareSet,
     fecs: GraphicsFirmware<'_>,
     gpccs: GraphicsFirmware<'_>,
     controllers: PmuWprClients<'_>,
@@ -411,12 +417,12 @@ fn compose_full_pmu(
     protected: u64,
     shadow: &mut [u8],
 ) -> Result<u32, i32> {
-    let dpu_layout = decode_firmware_record(pack, 0x114c290)?;
-    let dpu_image = decode_firmware_record(pack, 0x114c278)?;
-    let dpu_signature = decode_firmware_record(pack, 0x1147a60)?;
-    let nvdec_segments = decode_firmware_record(pack, 0x1147190)?;
-    let nvdec_image = decode_firmware_record(pack, 0x11471c0)?;
-    let nvdec_signature = decode_firmware_record(pack, 0x11475f8)?;
+    let dpu_layout = decode_firmware_record(pack, admission::DPU_LAYOUT)?;
+    let dpu_image = decode_firmware_record(pack, admission::DPU_IMAGE)?;
+    let dpu_signature = decode_firmware_record(pack, admission::DPU_SIGNATURE)?;
+    let nvdec_segments = decode_firmware_record(pack, set.nvdec_segments)?;
+    let nvdec_image = decode_firmware_record(pack, set.nvdec_image)?;
+    let nvdec_signature = decode_firmware_record(pack, set.nvdec_signature)?;
     let auxiliary = AuxiliaryWprClients {
         dpu: PmuFirmware {
             layout: dpu_layout.bytes().ok_or(-22)?,
@@ -2005,6 +2011,57 @@ impl From<i32> for Gp107ClockRunError {
 
 pub(crate) struct RuntimeClockBoard(pmu::BoardGroups);
 
+/// What one ACR cycle does with NVIDIA's PMU.
+#[derive(Clone, Copy)]
+enum PmuRun<'a> {
+    /// Linux SEC2 WPR; the PMU is not started.
+    Absent,
+    /// Boot the PMU and bootstrap SEC2/FECS/GPCCS through its queue. No
+    /// board table, VFE, voltage or clock request is ever sent.
+    Session,
+    /// `Session` plus the GP107 clock policy built from the board VBIOS.
+    Clock(&'a RuntimeClockBoard),
+}
+
+impl PmuRun<'_> {
+    fn starts_pmu(self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
+/// Prepare NVIDIA's PMU WPR for `chip` without any clock input. Only chips
+/// whose `gp10x_pmu_admission::pmu_mode` is `SessionOnly` reach this.
+#[inline(never)]
+pub(crate) fn prepare_pmu_session(
+    lease: &GpuLease,
+    chip: ChipId,
+    shadow: u64,
+) -> Result<PreparedFirmware, i32> {
+    let mut guard = unsafe { lease.lock_register_io()? };
+    let pci = guard.pci_token();
+    let debug = guard.read(PMU + 0xc08)? & (1 << 20) != 0;
+    let registers = PmuFirmwareRegisters {
+        pmu_hwcfg: guard.read(PMU + 0x108)?,
+        sec2_hwcfg: guard.read(SEC2 + 0x108)?,
+        dpu_hwcfg: guard.read(0x62_7108)?,
+    };
+    drop(guard);
+    // A failed priv read must not become a DMEM size in the WPR arguments.
+    let words = [
+        registers.pmu_hwcfg,
+        registers.sec2_hwcfg,
+        registers.dpu_hwcfg,
+    ];
+    if words
+        .iter()
+        .any(|&word| word == 0 || word == u32::MAX || word & 0xfff0_0000 == 0xbad0_0000)
+    {
+        return Err(-5);
+    }
+    let protected = shadow.checked_add(u64::from(PMU_REGION_BYTES)).ok_or(-22)?;
+    unsafe { prepare_image(chip, pci, shadow, protected, debug, Some(registers)) }
+}
+
 /// Load clock inputs in sleepable context. The board image comes from ACPI
 /// _ROM, so an unusable PCI ROM BAR does not prevent clock setup.
 #[inline(never)]
@@ -2088,12 +2145,39 @@ impl PreparedFirmware {
         graphics: &NonContextInit,
         run: impl FnOnce(&Gp107RuntimeResources) -> Result<(), Gp107RuntimeError>,
     ) -> Result<(), i32> {
-        self.run_runtime_inner(lease, shadow, fb_bytes, graphics, None, |resources, _| {
-            run(resources)
-        })
+        self.run_runtime_inner(
+            lease,
+            shadow,
+            fb_bytes,
+            graphics,
+            PmuRun::Absent,
+            |resources, _| run(resources),
+        )
         .map_err(|err| match err {
             Gp107ClockRunError::Fallback(error) | Gp107ClockRunError::Fatal(error) => error,
         })
+    }
+
+    /// Run with NVIDIA's PMU booted from the prepared WPR but without any
+    /// clock control: the callback gets no `RuntimeClockControl`, and the
+    /// cycle never sends a board table, VFE, voltage or clock request.
+    #[inline(never)]
+    pub(crate) fn run_runtime_with_pmu_session(
+        self,
+        lease: &GpuLease,
+        shadow: u64,
+        fb_bytes: u64,
+        graphics: &NonContextInit,
+        run: impl FnOnce(&Gp107RuntimeResources) -> Result<(), Gp107RuntimeError>,
+    ) -> Result<(), Gp107ClockRunError> {
+        self.run_runtime_inner(
+            lease,
+            shadow,
+            fb_bytes,
+            graphics,
+            PmuRun::Session,
+            |resources, _| run(resources),
+        )
     }
 
     #[inline(never)]
@@ -2114,7 +2198,7 @@ impl PreparedFirmware {
             shadow,
             fb_bytes,
             graphics,
-            Some(board),
+            PmuRun::Clock(board),
             |resources, control| run(resources, control.ok_or(Gp107RuntimeError::Clean(-5))?),
         )
     }
@@ -2126,7 +2210,7 @@ impl PreparedFirmware {
         shadow: u64,
         fb_bytes: u64,
         graphics: &NonContextInit,
-        board: Option<&RuntimeClockBoard>,
+        pmu_run: PmuRun<'_>,
         run: impl FnOnce(
             &Gp107RuntimeResources,
             Option<&mut RuntimeClockControl<'_, '_>>,
@@ -2140,7 +2224,9 @@ impl PreparedFirmware {
             ImageBuffer::allocate(core::mem::size_of::<ActiveAcrCycle>()).map_err(Fatal)?;
         let owner = allocation.ptr.cast::<ActiveAcrCycle>().as_ptr();
         let mut guard = unsafe { lease.lock_register_io() }.map_err(Fatal)?;
-        let pmu_baseline = if board.is_some() {
+        // The clock snapshot reads the GP107 VID and FLL registers; a PMU
+        // session without clock control does not read or compare them.
+        let pmu_baseline = if matches!(pmu_run, PmuRun::Clock(_)) {
             Some(pmu::read_clock_state(&mut guard).map_err(|error| Fallback(pmu::errno(error)))?)
         } else {
             None
@@ -2152,6 +2238,7 @@ impl PreparedFirmware {
             shadow,
             fb_bytes,
             owner_lease,
+            pmu_run.starts_pmu(),
             pmu_baseline,
         ));
         let cycle = match &*staged {
@@ -2175,7 +2262,7 @@ impl PreparedFirmware {
             Err(error) => return aperture.close().map_err(Fatal).and(Err(*error)),
         };
 
-        let started = cycle.start(&mut aperture, graphics, board);
+        let started = cycle.start(&mut aperture, graphics, pmu_run);
         let early_failure = match started {
             Ok(()) => None,
             Err(pmu::StartError::Init(error)) => Some(
@@ -2269,9 +2356,12 @@ impl ActiveAcrCycle {
         shadow: u64,
         fb_bytes: u64,
         owner_lease: GpuLease,
+        with_pmu: bool,
         pmu_baseline: Option<[u32; 10]>,
     ) -> Result<Self, Gp107ClockRunError> {
-        let with_pmu = pmu_baseline.is_some();
+        if pmu_baseline.is_some() && !with_pmu {
+            return Err(Gp107ClockRunError::Fatal(-22));
+        }
         let region = if with_pmu {
             PMU_REGION_BYTES
         } else {
@@ -2364,14 +2454,16 @@ impl ActiveAcrCycle {
         &mut self,
         aperture: &mut Aperture<'_>,
         graphics: &NonContextInit,
-        board: Option<&RuntimeClockBoard>,
+        pmu_run: PmuRun<'_>,
     ) -> Result<(), pmu::StartError> {
         self.load_acr(aperture).map_err(pmu::StartError::Init)?;
-        let session = if let Some(board) = board {
+        let session = if pmu_run.starts_pmu() {
             let session = self.pmu.as_mut().ok_or(pmu::StartError::Init(-22))?.get();
             session.start(aperture)?;
             self.pmu_running = true;
-            self.clock = Some(session.start_runtime_clock(aperture, &board.0)?);
+            if let PmuRun::Clock(board) = pmu_run {
+                self.clock = Some(session.start_runtime_clock(aperture, &board.0)?);
+            }
             Some(session)
         } else {
             None

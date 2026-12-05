@@ -2601,6 +2601,57 @@ fn try_gp107_runtime_clock(
     }
 }
 
+/// GP106 with NVIDIA's signed PMU booted but no clock control (module
+/// parameter `gp106_pmu`, default off). The PMU is started, registers the WPR
+/// and bootstraps SEC2, FECS and GPCCS; no board table, VFE, voltage or clock
+/// request is sent, and the runtime gets no clock control, so CUDA boost
+/// requests complete with NOT_SUPPORTED. Any preparation failure falls back
+/// to the Linux SEC2 path.
+#[cfg(not(nv_rs_edu_guest))]
+#[inline(never)]
+fn try_gp106_pmu_session(
+    lease: &GpuLease,
+    profile: &'static nv_rs_core::gpu::legacy_hal::chip::ChipProfile,
+    graphics: &crate::gp107_gr::NonContextInit,
+    shadow: u64,
+    fb_bytes: u64,
+) -> Result<bool, i32> {
+    use crate::gp107_firmware::{self, Gp107ClockRunError};
+    use nv_rs_core::gpu::gp10x_pmu_admission::{pmu_mode, PmuMode};
+    const NOTE_GP106_PMU_FALLBACK: u32 = 0x4c47_01d0;
+    const NOTE_GP106_PMU_SESSION: u32 = 0x4c47_01d1;
+    unsafe extern "C" {
+        fn nv_rs_gp106_pmu() -> bool;
+    }
+    // GP107's clock parameter has no effect on GP106; pass it as off.
+    if pmu_mode(profile.id, false, unsafe { nv_rs_gp106_pmu() }) != PmuMode::SessionOnly {
+        return Ok(false);
+    }
+    let pci = lease.pci_token();
+    let firmware = match gp107_firmware::prepare_pmu_session(lease, profile.id, shadow) {
+        Ok(firmware) => firmware,
+        Err(error) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_PMU_FALLBACK, error as u32) };
+            return Ok(false);
+        }
+    };
+    note_gp107_firmware(pci, &firmware)?;
+    unsafe { nv_rs_bringup_note(pci, NOTE_GP106_PMU_SESSION, 1) };
+    let result =
+        firmware.run_runtime_with_pmu_session(lease, shadow, fb_bytes, graphics, |resources| {
+            serve_gp107_runtime(pci, profile, fb_bytes, resources, None)
+        });
+    note_gp107_retirement(pci);
+    match result {
+        Ok(()) => Ok(true),
+        Err(Gp107ClockRunError::Fallback(error)) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_PMU_FALLBACK, error as u32) };
+            Ok(false)
+        }
+        Err(Gp107ClockRunError::Fatal(error)) => Err(error),
+    }
+}
+
 #[cfg(not(nv_rs_edu_guest))]
 #[inline(never)]
 fn try_gp107_signed_runtime(
@@ -2644,6 +2695,11 @@ fn try_gp107_signed_runtime(
     };
     if profile.id == nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp107
         && try_gp107_runtime_clock(lease, profile, &graphics, shadow, fb_bytes)?
+    {
+        return Ok(true);
+    }
+    if profile.id == nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106
+        && try_gp106_pmu_session(lease, profile, &graphics, shadow, fb_bytes)?
     {
         return Ok(true);
     }
