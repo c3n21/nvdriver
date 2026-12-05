@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M6B1 stopped by orchestrator and finished in-house 2026-12-05; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2C; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-M5B2 follow-up; model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -46,6 +46,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 |---|---|---|---|---|
 | T-M5B2 | Board power, continued: prove the GP106 power constructors/serializers (reproduce stock a612 masks), the rich a613 status path, and whether a monitor-only PMU load exists; implement gp106_pmu_power only if all three are proven | pi | same dispatch ctx_348e1801bb50 (follow-up), worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
+
+| T-M2C | Class list 0x00800292, ECC status 0x2080012f, 0x2080014b status as 580 answers them (RM-side only) | antigravity | worktree ~/orca/workspaces/nvdriver/gp106-m2c-controls (from gp106/dev 313c8901) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
