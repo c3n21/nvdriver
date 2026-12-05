@@ -83,11 +83,12 @@ pub(super) fn verify_clock_state(
 /// frequency coefficients (`(reg >> 4) & 0x1ff`) against `state`, logging any
 /// mismatching word (`0x4c47_01b7` actual, `0x4c47_01b4` expected).
 #[inline(never)]
-fn verify_clock_state_gp106(
-    io: &mut PmuIo<'_, '_>,
+pub(super) fn verify_clock_state_gp106(
+    guard: &mut LockedGpuRegisters,
     state: &[u32; 10],
 ) -> Result<(), NvStatus> {
-    let observed = read_clock_state(io.aperture.guard)?;
+    let observed = read_clock_state(guard)?;
+    let pci = guard.pci_token();
     for (index, (&actual, &expected)) in observed.iter().zip(state).enumerate() {
         let mismatch = match index {
             0 | 1 => actual != expected,
@@ -95,8 +96,14 @@ fn verify_clock_state_gp106(
             _ => false,
         };
         if mismatch {
-            io.note(0x4c47_01b7, ((index as u32) << 24) | (actual & 0xff_ffff));
-            io.note(0x4c47_01b4, ((index as u32) << 24) | (expected & 0xff_ffff));
+            unsafe {
+                nv_rs_bringup_note(pci, 0x4c47_01b7, ((index as u32) << 24) | (actual & 0xff_ffff));
+                nv_rs_bringup_note(
+                    pci,
+                    0x4c47_01b4,
+                    ((index as u32) << 24) | (expected & 0xff_ffff),
+                );
+            }
             return Err(INVALID_STATE);
         }
     }
@@ -240,6 +247,7 @@ struct ClockHardware {
     baseline: OperatingPoint,
     peak: OperatingPoint,
     highest_target: u32,
+    is_gp106: bool,
     voltage_changed: bool,
     clock_changed: bool,
     raised: bool,
@@ -675,10 +683,15 @@ impl BoardGroups {
     }
 
     #[inline(never)]
-    fn verify_fll(io: &mut PmuIo<'_, '_>, fll: &[u8], expected: FllClocks) -> Result<(), NvStatus> {
+    fn verify_fll(
+        io: &mut PmuIo<'_, '_>,
+        fll: &[u8],
+        expected: FllClocks,
+        is_gp106: bool,
+    ) -> Result<(), NvStatus> {
         let start = io.clock.monotonic_ns();
         loop {
-            let observed = Self::read_fll_requests(io, fll);
+            let observed = Self::read_fll_requests_checked(io, fll, is_gp106);
             if observed == Ok(expected) {
                 return Ok(());
             }
@@ -701,21 +714,19 @@ impl BoardGroups {
     }
 
     #[inline(never)]
-    fn read_fll_requests(io: &mut PmuIo<'_, '_>, fll: &[u8]) -> Result<FllClocks, NvStatus> {
-        Self::read_fll_requests_checked(io, fll, false)
-    }
-
-    #[inline(never)]
     fn read_fll_requests_checked(
         io: &mut PmuIo<'_, '_>,
         fll: &[u8],
-        note_detail: bool,
+        is_gp106: bool,
     ) -> Result<FllClocks, NvStatus> {
-        // Controller IDs 3, 4, 2 and 0 in the signed GP107 firmware's
+        // Controller IDs 3, 4, 2 and 0 in the signed GP107/GP106 firmware's
         // register table. Match the class-04 descriptors before sampling.
+        // On GP106 (0x20), ClockManager+0x668 is stubbed (_nv019804rm) and
+        // NAFLL control bit 16 stays clear, so only bit 0 (ENABLE) is required.
+        let required_control = if is_gp106 { 1 } else { FLL_LOCK_ENABLED };
         let read = |io: &mut PmuIo<'_, '_>, domain, id: u8, base| {
             let scale = gp107_clock_fll::frequency_scale(fll, domain, Some(id)).inspect_err(|s| {
-                if note_detail {
+                if is_gp106 {
                     io.note(
                         0x4c47_01f8,
                         0x0100_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
@@ -725,7 +736,7 @@ impl BoardGroups {
             let control = super::read_pri_status(io.aperture.guard, base)
                 .map_err(|_| IO_ERROR)
                 .inspect_err(|s| {
-                    if note_detail {
+                    if is_gp106 {
                         io.note(
                             0x4c47_01f8,
                             0x0600_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
@@ -735,7 +746,7 @@ impl BoardGroups {
             let request = super::read_pri_status(io.aperture.guard, base + 0x58)
                 .map_err(|_| IO_ERROR)
                 .inspect_err(|s| {
-                    if note_detail {
+                    if is_gp106 {
                         io.note(
                             0x4c47_01f8,
                             0x0700_0000 | (u32::from(id) << 20) | (s.0 & 0xf_ffff),
@@ -743,8 +754,8 @@ impl BoardGroups {
                     }
                 })?;
             let coefficient = ((request >> 4) & 0x1ff) as u16;
-            if control & FLL_LOCK_ENABLED != FLL_LOCK_ENABLED {
-                if note_detail {
+            if control & required_control != required_control {
+                if is_gp106 {
                     io.note(
                         0x4c47_01f8,
                         0x0200_0000 | (u32::from(id) << 20) | (control & 0xf_ffff),
@@ -753,7 +764,7 @@ impl BoardGroups {
                 return Err(INVALID_STATE);
             }
             if coefficient == 0 {
-                if note_detail {
+                if is_gp106 {
                     io.note(
                         0x4c47_01f8,
                         0x0300_0000 | (u32::from(id) << 20) | (request & 0xf_ffff),
@@ -762,7 +773,7 @@ impl BoardGroups {
                 return Err(INVALID_STATE);
             }
             if !matches!((request >> 2) & 3, 1 | 3) {
-                if note_detail {
+                if is_gp106 {
                     io.note(
                         0x4c47_01f8,
                         0x0400_0000 | (u32::from(id) << 20) | (request & 0xf_ffff),
@@ -778,7 +789,7 @@ impl BoardGroups {
         let gpc_khz = read(io, GPC2CLK, 3, FLL_BASES[0])?;
         let gpc1_khz = read(io, GPC2CLK, 4, FLL_BASES[1])?;
         if gpc_khz != gpc1_khz {
-            if note_detail {
+            if is_gp106 {
                 io.note(0x4c47_01f8, 0x0500_0000 | (gpc1_khz & 0xff_ffff));
             }
             return Err(INVALID_STATE);
@@ -1144,7 +1155,7 @@ impl Session {
                 };
                 let cleanup = cleanup.and_then(|()| {
                     if is_gp106 {
-                        verify_clock_state_gp106(&mut io, &baseline)
+                        verify_clock_state_gp106(io.aperture.guard, &baseline)
                     } else {
                         verify_clock_state(io.aperture.guard, &baseline)
                     }
@@ -1565,6 +1576,7 @@ impl RuntimeClock {
             core::ptr::addr_of_mut!((*hardware).baseline).write(baseline);
             core::ptr::addr_of_mut!((*hardware).peak).write(peak);
             core::ptr::addr_of_mut!((*hardware).highest_target).write(highest_target);
+            core::ptr::addr_of_mut!((*hardware).is_gp106).write(thermal_guard.is_some());
             core::ptr::addr_of_mut!((*hardware).voltage_changed).write(false);
             core::ptr::addr_of_mut!((*hardware).clock_changed).write(false);
             core::ptr::addr_of_mut!((*hardware).raised).write(false);
@@ -1608,7 +1620,7 @@ impl ClockHardware {
             .try_into()
             .map_err(|_| INVALID_STATE)?;
         let (duty, actual_uv) = BoardGroups::read_vid(io, &self.vid)?;
-        let clocks = BoardGroups::read_fll_requests(io, self.fll.bytes())?;
+        let clocks = BoardGroups::read_fll_requests_checked(io, self.fll.bytes(), self.is_gp106)?;
         if self.vid.expected_duty(actual_uv)? != duty
             || actual_uv != BoardGroups::read_logic_voltage(io, transport)?
             || actual_uv < self.peak.rail.minimum_uv
@@ -1640,7 +1652,7 @@ impl ClockHardware {
             io.note(0x4c47_01aa, 1);
             self.clock_changed = true;
             BoardGroups::request_fll(io, transport, self.peak, true, packet)?;
-            BoardGroups::verify_fll(io, self.fll.bytes(), self.peak.clocks)?;
+            BoardGroups::verify_fll(io, self.fll.bytes(), self.peak.clocks, self.is_gp106)?;
             Ok(())
         })();
         if let Err(error) = result {
@@ -1695,7 +1707,7 @@ impl ClockHardware {
                 BoardGroups::request_fll(io, transport, self.baseline, false, packet)?;
                 self.fll_restore_accepted = true;
             }
-            BoardGroups::verify_fll(io, self.fll.bytes(), self.baseline.clocks)
+            BoardGroups::verify_fll(io, self.fll.bytes(), self.baseline.clocks, self.is_gp106)
                 .inspect_err(|status| io.note(0x4c47_01b9, status.0))?;
             self.clock_changed = false;
             self.fll_restore_accepted = false;
@@ -1705,7 +1717,7 @@ impl ClockHardware {
             // A previous restore attempt may have reached the FLL baseline
             // before failing to lower the rail. Verify it is still there.
             if !fll_needed_restore {
-                BoardGroups::verify_fll(io, self.fll.bytes(), self.baseline.clocks)
+                BoardGroups::verify_fll(io, self.fll.bytes(), self.baseline.clocks, self.is_gp106)
                     .inspect_err(|status| io.note(0x4c47_01b9, status.0))?;
             }
             let target = self.baseline.rail.target_uv;

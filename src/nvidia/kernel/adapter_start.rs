@@ -2634,35 +2634,37 @@ fn try_gp106_pmu_session(
     match gp106_boost_admitted(profile.id, use_pmu, use_prom, use_boost) {
         Ok(true) => {
             unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_ADMIT, 1) };
-            let (firmware, board) = match gp107_firmware::prepare_gp106_boost(lease, shadow) {
-                Ok(prepared) => prepared,
+            match gp107_firmware::prepare_gp106_boost(lease, shadow) {
+                Ok((firmware, board)) => {
+                    note_gp107_firmware(pci, &firmware)?;
+                    let result = firmware.run_runtime_with_clock(
+                        lease,
+                        shadow,
+                        fb_bytes,
+                        graphics,
+                        &board,
+                        |resources, clock| {
+                            serve_gp107_runtime(pci, profile, fb_bytes, resources, Some(clock))
+                        },
+                    );
+                    note_gp107_retirement(pci);
+                    match result {
+                        Ok(()) => return Ok(true),
+                        Err(Gp107ClockRunError::Fallback(error)) => {
+                            // Clean restore + verify succeeded: fall back to the
+                            // normal gp106_pmu session (or SEC2) without boost.
+                            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
+                        }
+                        Err(Gp107ClockRunError::Fatal(error)) => return Err(error),
+                    }
+                }
                 Err(Ok(reason)) => {
                     unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, reason) };
-                    return Ok(false);
                 }
                 Err(Err(error)) => {
                     unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
-                    return Ok(false);
                 }
-            };
-            note_gp107_firmware(pci, &firmware)?;
-            let result = firmware.run_runtime_with_clock(
-                lease,
-                shadow,
-                fb_bytes,
-                graphics,
-                &board,
-                |resources, clock| serve_gp107_runtime(pci, profile, fb_bytes, resources, Some(clock)),
-            );
-            note_gp107_retirement(pci);
-            return match result {
-                Ok(()) => Ok(true),
-                Err(Gp107ClockRunError::Fallback(error)) => {
-                    unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_FAIL, error as u32) };
-                    Ok(false)
-                }
-                Err(Gp107ClockRunError::Fatal(error)) => Err(error),
-            };
+            }
         }
         Ok(false) => {}
         Err(reason) => {

@@ -2609,7 +2609,13 @@ impl ActiveAcrCycle {
             }
         }
         if let Some(baseline) = &self.pmu_baseline {
-            let status = pmu::verify_clock_state(aperture.guard, baseline);
+            // GP106 is PMC_BOOT_0 architecture/implementation 0x136 (`legacy_hal_data`).
+            let is_gp106 = (aperture.guard.read(0)? >> 20) & 0x1ff == 0x136;
+            let status = if is_gp106 {
+                pmu::verify_clock_state_gp106(aperture.guard, baseline)
+            } else {
+                pmu::verify_clock_state(aperture.guard, baseline)
+            };
             unsafe {
                 nv_rs_bringup_note(
                     aperture.guard.pci_token(),
