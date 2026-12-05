@@ -98,4 +98,4 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Known upstream issues (not GP106 work)
 
-- `make check` fails in tools/generate_hardware.py on master: upstream 9f70f560 (repository rename) edited the hash-pinned abi/hardware/product-matrix.json without updating provenance.json (now 1dd424c2…, pinned 23204dec…). Every other make check step and the kernel gate pass. Report upstream; do not re-pin from the GP106 branch.
+- `make check` fails in tools/generate_hardware.py on master: upstream 9f70f560 (repository rename) edited the hash-pinned abi/hardware/product-matrix.json without updating provenance.json (now 1dd424c2…, pinned 23204dec…). Verified 2026-12-05: fmt, clippy -D warnings, lib tests, kernel-module-gate cases (28) and symbol conformance pass; the maintainer oracles (after the failing step, need NV_RS_ANALYSIS_ROOT) were not run. Report upstream; do not re-pin from the GP106 branch.
