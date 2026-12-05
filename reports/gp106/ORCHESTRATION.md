@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M6B1; T-M6A done 2026-12-05; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| Antigravity (Hydrogen) | `antigravity` | AVAILABLE (T-M6B1 stopped by orchestrator and finished in-house 2026-12-05; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-M5B2 follow-up; model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
 | Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -32,7 +32,13 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M4 GP106 PMU firmware + opt-in boot | Claude subagent | REA + impl | done | low; the lab firmware path (NixOS) was fixed by the orchestrator |
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
+| 12-05 | T-M6B1 GP106 clock/perf parsers | antigravity | REA + impl | parsers correct (board-image test passed); stopped twice mid-validation; worker stopped, finished in-house | medium: 5 broken unit tests (BIT at offset 0), 1 wrong expected status, 1 clippy item fixed by the orchestrator |
 | 12-05 | T-M6A GP106 perf/clock REA (report + Unicorn HAL diff) | antigravity | REA analysis | done in 1 pass, merged (cdbca13b) | low; two key addresses/layouts spot-checked against the disassembly (_nv050280rm/_nv050319rm addresses, VOLT_SET_VOLTAGE cmd 5 size 0xd8), both correct |
+
+## Routing lessons
+
+- antigravity: strong at REA analysis and producing a large code change in one pass. It twice ended its turn while a long-running build or test was still running (T-M6B1), and it never ran its own new unit tests, so 5 of them were broken: hand-built BIT headers at offset 0, which is the not-found sentinel. For tasks that end in long validation, either tell it to finish validation in the foreground before reporting, or plan to validate in-house.
+- pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B).
 
 ## Active tasks
 
@@ -40,11 +46,10 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 |---|---|---|---|---|
 | T-M5B2 | Board power, continued: prove the GP106 power constructors/serializers (reproduce stock a612 masks), the rich a613 status path, and whether a monitor-only PMU load exists; implement gp106_pmu_power only if all three are proven | pi | same dispatch ctx_348e1801bb50 (follow-up), worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
-| T-M6B1 | GP106 clock/perf VBIOS parsers in nv_rs_core (domains, FLL, VFE, P-state, controllers) as 580 reads them; board-image tests | antigravity | dispatch ctx_f04fc9d8ff37, worktree ~/orca/workspaces/nvdriver/gp106-m6b1-parsers (from gp106/dev a8b784cd); must not touch kernel/PMU files (T-M5B owns them) | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
 1. Review T-M5B, merge, and run it on hardware (`gp106_pmu=1`) against stock's 0x2080a613 reply and ~11.8 W idle.
-2. T-M6B (next): implement the M6-core slice from m6a-clock-rea.md §7 (VOLT/CLK/VFE/THERM upload, a core-only P0 NAFLL point, VBIOS thermal guard; MCLK stays at P8), opt-in `gp106_boost`, offline first.
+2. T-M6B2 (next, after T-M5B2 releases the PMU files): wire the M6-core slice from m6a-clock-rea.md §7 (VOLT/CLK/VFE/THERM upload, a core-only P0 NAFLL point, VBIOS thermal guard; MCLK stays at P8), opt-in `gp106_boost`, offline first.
 3. M2 leftovers: 0x2080012f / 0x2080014b statuses, class list 0x800292, the heap-layout redesign.
 4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
