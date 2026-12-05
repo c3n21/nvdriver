@@ -112,3 +112,17 @@ Each entry is written before the run and completed after it.
   OK. CUDA allocation order now matches stock except one extra 0x503c alloc, which shifts later handles (so the
   0x906f0101 rows in payload-after-m2c.txt are handle-pairing artefacts). cuda_basic step divergences 21 -> 14: extra 0x503c
   (+0x503c0102/0104/0105), 8x extra 0x20801702, 0x2080200a stock 0 vs ours 0x56.
+
+## 2026-12-05T14:55:34+01:00 — FIRST core-clock boost on GP106 (gp106_boost=1, 1bfce793)
+- Params: gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3. Changes logic-rail voltage (PMU VOLT validate+set,
+  PWM_VID readback) and GPC/XBAR/SYS NAFLL clocks to the VBIOS VPState boost point (P0, GPC2CLK 3012 MHz = 1506 MHz core).
+  MCLK untouched (P8). Thermal guard 92 C (board-identity gated). Short workload (~20 reps per test).
+- Expected: notes 01f0=1, 01f1~1506000 kHz-class target, 01f2 mV within 300..1300, 01f3=1; fp32 well above 1510 GFLOPS
+  (core 1506 vs stock peak 1809.5 MHz); DRAM bandwidth unchanged (~16.5 GB/s, MCLK still P8).
+- Risk: wrong voltage/clock -> guest hang or GPU fault; recovery = VM restart (host GPU stays on vfio-pci, VFIO bus reset).
+- **Outcome [HW-own] (20261205-145542):** host clean (taint unchanged, host_after=ok, VM exit 0). Boost FAILED CLOSED in the guest:
+  PMU session up; operating point computed (01f1 = 3,012,000 kHz GPC2CLK = 1506 MHz core, 01f2 = 762 mV); a later step of
+  configure_runtime_clock failed (exact step unknown); cleanup disabled VFE (019c=0) but verify_clock_state vs the baseline
+  failed (01b6=0x40) -> StartError::Stop -> no FECS/golden, no device (nvidia-smi "No devices were found", CUDA 100).
+  Safety finding: something (voltage pre-raise and/or a partial clock change) was applied and not restored before Stop; inside
+  the lab the VFIO bus reset clears it. Sent back: per-step notes + full baseline restore in reverse order on failure.
