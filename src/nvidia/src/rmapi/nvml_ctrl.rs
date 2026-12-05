@@ -356,6 +356,23 @@ pub fn gpu_inforom_object_version(params: &mut [u8]) -> NvStatus {
     status::OK
 }
 
+/// 0x2080014b `_nv057819rm` -> `_nv037095rm` fallback for GeForce GPUs (e.g. GP106) when
+/// no valid InfoROM SPI directory was scanned: only `OBD` (`1.1`) is present; `ECC`, `EEN`,
+/// `PBL`, `PWR`, and `CFG` return `NV_ERR_OBJECT_NOT_FOUND` (`0x57`) [O][D].
+#[inline(never)]
+pub fn gpu_inforom_object_version_geforce(params: &mut [u8]) -> NvStatus {
+    if params.len() < 5 {
+        return status::INVALID_PARAM_STRUCT;
+    }
+    if &params[0..3] == b"OBD" {
+        params[3] = 1;
+        params[4] = 1;
+        status::OK
+    } else {
+        status::OBJECT_NOT_FOUND
+    }
+}
+
 /// 0x20800133 (`NV2080_CTRL_CMD_GPU_QUERY_ECC_CONFIGURATION`, 8 bytes).
 #[inline(never)]
 pub fn gpu_query_ecc_configuration(ecc_enabled: bool, params: &mut [u8]) -> NvStatus {

@@ -2541,6 +2541,8 @@ pub struct GpuFacts {
     pub live_gpu_util_pct: u32,
     pub live_mem_util_pct: u32,
     pub live_volt_uv: u32,
+    /// Board-specific clocks parsed from GP106 VBIOS P-state/VPState tables (`None` until probed).
+    pub vbios_clocks: Option<VbiosClockInfo>,
     /// Live BAR0 GV100 FBPA DRAM ECC counters refreshed at 1 Hz (volatile deltas since
     /// module load, baselined on first snapshot so sticky hardware latches clear on reload).
     pub live_ecc_dram_sbe: u64,
@@ -2770,6 +2772,75 @@ impl Default for GpuProps {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VbiosClockInfo {
+    pub boot_gpc_khz: u32,
+    pub boot_xbar_khz: u32,
+    pub boot_sys_khz: u32,
+    pub boot_mclk_khz: u32,
+    pub boot_nvd_khz: u32,
+    pub base_gpc_khz: u32,
+    pub boost_gpc_khz: u32,
+    pub p0_gpc_max_khz: u32,
+    pub p0_mclk_khz: u32,
+    pub p0_nvd_max_khz: u32,
+}
+
+/// Parses GP106 VBIOS BIT `P` v2 P-state and `P+0x38` VPState (`0x10`-byte header)
+/// tables into [`VbiosClockInfo`] (all values in kHz; `GPC2CLK`/`XBAR2CLK`/`SYS2CLK`
+/// halved to 1x core/domain kHz).
+#[inline(never)]
+pub fn parse_gp106_vbios_clocks(rom: &[u8], pointers: (u32, u32)) -> Option<VbiosClockInfo> {
+    use crate::gpu::gp107_clock_pstate::{ClockPstates, VpstateHeaderVersion};
+    let pstates =
+        ClockPstates::from_rom_translated(rom, pointers, VpstateHeaderVersion::Len0x10).ok()?;
+    let boot = pstates.state_by_id(pstates.initial_id())?;
+    let p0 = pstates.state_by_id(0)?;
+    let boot_gpc_khz = u32::from(boot.clocks[0].min_mhz).saturating_mul(500);
+    let boot_xbar_khz = u32::from(boot.clocks[1].min_mhz).saturating_mul(500);
+    let boot_mclk_khz = u32::from(boot.clocks[2].nominal_mhz).saturating_mul(1000);
+    let boot_sys_khz = u32::from(boot.clocks[3].min_mhz).saturating_mul(500);
+    let boot_nvd_khz = u32::from(boot.clocks[4].min_mhz).saturating_mul(1000);
+    let p0_gpc_max_khz = u32::from(p0.clocks[0].max_mhz).saturating_mul(500);
+    let mut p0_mclk_khz = u32::from(p0.clocks[2].nominal_mhz).saturating_mul(1000);
+    if p0_mclk_khz == 0 {
+        if let Some((_, nom, _)) = pstates.vpstate_domain_bounds(0, 2) {
+            p0_mclk_khz = u32::from(nom).saturating_mul(1000);
+        }
+    }
+    let p0_nvd_max_khz = u32::from(p0.clocks[4].max_mhz).saturating_mul(1000);
+    let base_gpc_khz = pstates
+        .vpstate_domain_bounds(0, 0)
+        .map(|(_, nom, _)| u32::from(nom).saturating_mul(500))
+        .or_else(|| {
+            pstates
+                .boost_vpstate_clock(0)
+                .map(|b| b.frequency_mhz.saturating_mul(500))
+        })
+        .unwrap_or_else(|| u32::from(p0.clocks[0].nominal_mhz).saturating_mul(500));
+    let mut boost_gpc_khz = base_gpc_khz;
+    for idx in 0..16u8 {
+        if let Some((_, nom, _)) = pstates.vpstate_domain_bounds(idx, 0) {
+            let khz = u32::from(nom).saturating_mul(500);
+            if khz > boost_gpc_khz {
+                boost_gpc_khz = khz;
+            }
+        }
+    }
+    Some(VbiosClockInfo {
+        boot_gpc_khz,
+        boot_xbar_khz,
+        boot_sys_khz,
+        boot_mclk_khz,
+        boot_nvd_khz,
+        base_gpc_khz,
+        boost_gpc_khz,
+        p0_gpc_max_khz,
+        p0_mclk_khz,
+        p0_nvd_max_khz,
+    })
+}
+
 impl GpuFacts {
     /// Architecture-appropriate baseline `(base_gpc_khz, boost_gpc_khz, mclk_khz)` defaults
     /// for Pre-GSP families when no live PMU/PLL reading has overridden them (#141).
@@ -2831,6 +2902,7 @@ impl GpuFacts {
             live_gpu_util_pct: 0,
             live_mem_util_pct: 0,
             live_volt_uv: 830_000, // 0.83 V VBIOS boot voltage
+            vbios_clocks: None,
             live_ecc_dram_sbe: 0,
             live_ecc_dram_dbe: 0,
             live_ecc_per_fbpa_sbe: [core::hint::black_box(0); 16],
@@ -2925,6 +2997,31 @@ impl GpuFacts {
     pub fn is_gv100(&self) -> bool {
         let [architecture, implementation, _] = self.arch();
         (architecture, implementation) == (0x140, 0)
+    }
+    /// Discrete Pascal GP102..GP108 (`0x130` with `implementation != 0`).
+    pub fn is_pascal_non_gp100(&self) -> bool {
+        let [architecture, implementation, _] = self.arch();
+        architecture == 0x130 && implementation != 0
+    }
+    /// Stores board-specific VBIOS P-state/VPState clocks and seeds live boot clocks.
+    #[inline(never)]
+    pub fn apply_vbios_clocks(&mut self, vc: VbiosClockInfo) {
+        self.vbios_clocks = Some(vc);
+        if vc.boot_gpc_khz != 0 {
+            self.live_gpc_khz = vc.boot_gpc_khz;
+        }
+        if vc.boot_xbar_khz != 0 {
+            self.live_xbar_khz = vc.boot_xbar_khz;
+        }
+        if vc.boot_sys_khz != 0 {
+            self.live_sys_khz = vc.boot_sys_khz;
+        }
+        if vc.boot_mclk_khz != 0 {
+            self.live_mclk_khz = vc.boot_mclk_khz;
+        }
+        if vc.boot_nvd_khz != 0 {
+            self.live_nvd_khz = vc.boot_nvd_khz;
+        }
     }
     fn is_quadro_p2000_mobile(&self) -> bool {
         self.pci_device_id == 0x1cba_10de && matches!(self.arch(), [0x130, 7, _])
@@ -3264,6 +3361,17 @@ pub fn gpu_info_v2(params: &mut [u8]) -> NvStatus {
 /// 0x20800102 `NV2080_CTRL_CMD_GPU_GET_INFO_V2` with explicit 48-bit GPU PDI
 /// (564 bytes = 70 entries in 580; 588 bytes = 73 entries in R620).
 pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
+    gpu_info_v2_with_pdi_and_arch(pdi, false, params)
+}
+
+/// 0x20800102 `NV2080_CTRL_CMD_GPU_GET_INFO_V2` with explicit PDI and Pascal non-GP100 flag.
+/// Per 580 `_nv029324rm` (`0x5c7c48`), index `0x11` is `0` on GeForce GP106 (`[O]` `[D]`).
+#[inline(never)]
+pub fn gpu_info_v2_with_pdi_and_arch(
+    pdi: u64,
+    is_pascal_non_gp100: bool,
+    params: &mut [u8],
+) -> NvStatus {
     let max_count = params.len().saturating_sub(4) / 8;
     let count = get(params, 0) as usize;
     if count == 0 || count > max_count {
@@ -3272,13 +3380,100 @@ pub fn gpu_info_v2_with_pdi(pdi: u64, params: &mut [u8]) -> NvStatus {
     for i in 0..count {
         let idx = get(params, 4 + 8 * i) & 0x7fff_ffff;
         let val = match idx {
-            0x11 | 0x31 | 0x37 => 1,
+            0x11 => u32::from(!is_pascal_non_gp100),
+            0x31 | 0x37 => 1,
             0x23 => pdi as u32,
             0x24 => (pdi >> 32) as u32,
             0x22 | 0x27 | 0x2a | 0x2d | 0x3a | 0x3b | 0x3c | 0x3d | 0x3e | 0x44 => 0,
             _ => return status::INVALID_ARGUMENT,
         };
         put(params, 8 + 8 * i, val);
+    }
+    status::OK
+}
+
+/// 0x2080200a `NV2080_CTRL_CMD_PERF_BOOST` non-runtime validation per 580 `_nv058095rm`
+/// (`0x8736b0`) when `gp106_boost` runtime clock is not active (`[O]` `[D]`).
+#[inline(never)]
+pub fn perf_boost_non_runtime(flags: u32, duration: u32) -> NvStatus {
+    if (flags & 0x10) != 0 {
+        match flags & 0x3 {
+            0 => status::OK,
+            2 => {
+                if duration == u32::MAX || (1..=3600).contains(&duration) {
+                    status::OK
+                } else {
+                    status::INVALID_ARGUMENT
+                }
+            }
+            _ => status::INVALID_ARGUMENT,
+        }
+    } else {
+        status::OK
+    }
+}
+
+/// 0x2080a026 `_nv058431rm` (`NV2080_CTRL_CMD_PERF_GET_VIRTUAL_PSTATE_INFO`, 532 bytes).
+#[inline(never)]
+fn perf_get_virtual_pstate_info_body(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
+    if params.len() < 20 {
+        return NvStatus(0x3a);
+    }
+    let count = get(params, 16) as usize;
+    if count > 32 || 20 + count * 16 > params.len() {
+        return status::INVALID_ARGUMENT;
+    }
+    let vp = get(params, 0);
+    let idx: u8 = match vp {
+        0 => params[4],
+        0x0000_0200 => 0, // MID_POINT / NOMINAL
+        0x0001_0000 => 1, // CUDA_MAX
+        0x0000_0800 => 2, // FULL_DEFLECTION / BASE
+        0x0000_0400 => 3, // INFLECTION0 / BOOST
+        0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0008 | 0x0000_0010 | 0x0000_0020
+        | 0x0000_0040 | 0x0000_0080 | 0x0000_0100 | 0x0000_1000 | 0x0000_2000 | 0x0000_4000
+        | 0x0000_8000 | 0x0002_0000 | 0x0004_0000 | 0x0008_0000 | 0x0010_0000 | 0x0020_0000
+        | 0x0040_0000 | 0x0080_0000 => {
+            return status::NOT_SUPPORTED;
+        }
+        _ => return status::INVALID_ARGUMENT,
+    };
+    if idx >= 4 {
+        return status::NOT_SUPPORTED;
+    }
+    if vp != 0 {
+        params[4] = idx;
+    }
+    let orig_flag = get(params, 8) & 0x1000_0000;
+    put(params, 8, 0x4 | orig_flag);
+    put(params, 12, 0x1); // P0
+    let (base_gpc_khz, boost_gpc_khz, mclk_khz) = if let Some(vc) = gpu.vbios_clocks {
+        (vc.base_gpc_khz, vc.boost_gpc_khz, vc.p0_mclk_khz)
+    } else {
+        let (base, boost, default_mclk) = GpuFacts::arch_clock_defaults(gpu.boot0);
+        let mclk = if gpu.live_mclk_khz >= 400_000 {
+            gpu.live_mclk_khz
+        } else {
+            default_mclk
+        };
+        (base, boost, mclk)
+    };
+    let gpc_khz = match idx {
+        1 | 3 => boost_gpc_khz,
+        _ => base_gpc_khz,
+    };
+    for i in 0..count {
+        let base = 20 + i * 16;
+        let dom = get(params, base);
+        let freq = match dom {
+            0x0000_0001 => gpc_khz,                      // GPCCLK
+            0x0000_1000 => gpc_khz.saturating_mul(2),    // GPC2CLK
+            0x0000_0010 => mclk_khz,                     // MCLK
+            _ => 0,
+        };
+        put(params, base + 4, 0);
+        put(params, base + 8, freq);
+        put(params, base + 12, 0);
     }
     status::OK
 }
@@ -7631,7 +7826,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 } else {
                     0x0000_d2c3_d23f_25ce
                 };
-                gpu_info_v2_with_pdi(pdi, params)
+                gpu_info_v2_with_pdi_and_arch(pdi, gpu.is_pascal_non_gp100(), params)
             }
             CMD_BUS_INFO => bus_info_v1(entry.gpu_id, params, self.nested),
             CMD_BUS_INFO_V2 => bus_info_v2(entry.gpu_id, params),
@@ -7690,6 +7885,8 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                         &gpu.props.inforom_objects[..usize::from(gpu.props.inforom_object_count)],
                         params,
                     )
+                } else if gpu.is_pascal_non_gp100() {
+                    crate::rmapi::nvml_ctrl::gpu_inforom_object_version_geforce(params)
                 } else {
                     crate::rmapi::nvml_ctrl::gpu_inforom_object_version(params)
                 }
@@ -7903,14 +8100,21 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 if params.len() != 8 {
                     return status::INVALID_PARAM_STRUCT;
                 }
-                self.engine.gp107_cuda_boost(
+                let flags = get(params, 0);
+                let duration = get(params, 4);
+                let st = self.engine.gp107_cuda_boost(
                     entry.gpu_id,
                     object.client,
                     object.handle,
-                    get(params, 0),
-                    get(params, 4),
+                    flags,
+                    duration,
                     false,
-                )
+                );
+                if st == status::NOT_SUPPORTED {
+                    perf_boost_non_runtime(flags, duration)
+                } else {
+                    st
+                }
             }
             CMD_PERF_BOOST => status::OK,
             CMD_DEBUG_SET_EXCEPTION_MASK => {
@@ -7997,6 +8201,9 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 crate::gpu::nvlink::encode_caps(profile, link_mask, link_mask, params)
             }
             CMD_NVLINK_STATUS => {
+                if gpu.is_pascal_non_gp100() {
+                    return crate::gpu::nvlink::encode_status(0, params);
+                }
                 let local_pci = gpu.pci_device_id;
                 let links = gpu.nvlink_links;
                 let mut remote_pcis = [local_pci; 6];
@@ -8023,10 +8230,18 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                     return NvStatus(0x3a);
                 }
                 let dom_type = get(params, 4);
-                let mask = match dom_type {
-                    0 => 0x003c_0037, // ALL
-                    1 => 0x0038_0037, // PROGRAMMABLE_ONLY
-                    _ => 0,
+                let mask = if gpu.is_pascal_non_gp100() {
+                    match dom_type {
+                        0 => 0x0039_d050, // ALL (GPC2|XBAR2|SYS2|HUB2|NVD|PWR|MCLK|DISP|PCIEGEN)
+                        1 => 0x0021_d050, // PROGRAMMABLE_ONLY
+                        _ => 0,
+                    }
+                } else {
+                    match dom_type {
+                        0 => 0x003c_0037, // ALL
+                        1 => 0x0038_0037, // PROGRAMMABLE_ONLY
+                        _ => 0,
+                    }
                 };
                 put(params, 0, mask);
                 status::OK
@@ -8053,6 +8268,11 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                         0x0000_0004 => (0x0, gpu.live_sys_khz, 0x00, 0x0000_0000), // SYSCLK
                         0x0000_0010 => (0x5, gpu.live_mclk_khz, 0x0b, gpu.live_mclk_khz), // MCLK
                         0x0000_0020 => (0x0, 0x0008_b678, 0x15, 0x0000_0000), // HOSTCLK 571 MHz
+                        0x0000_0040 => (0x0, gpu.live_sys_khz, 0x00, 0x0000_0000), // DISPCLK
+                        0x0000_1000 => (0x0, gpu.live_gpc_khz.saturating_mul(2), 0x00, 0x0000_0000), // GPC2CLK
+                        0x0000_4000 => (0x0, gpu.live_xbar_khz.saturating_mul(2), 0x00, 0x0000_0000), // XBAR2CLK
+                        0x0000_8000 => (0x0, gpu.live_sys_khz.saturating_mul(2), 0x00, 0x0000_0000), // SYS2CLK
+                        0x0001_0000 => (0x0, gpu.live_sys_khz.saturating_mul(2), 0x00, 0x0000_0000), // HUB2CLK
                         0x0004_0000 => (0x8, 0x0001_a5e0, 0x11, 0x0001_a5e0), // UTILSCLK 108 MHz
                         0x0008_0000 => (0x8, 0x0008_3d60, 0x07, 0x0008_3d60), // PWRCLK 540 MHz
                         0x0010_0000 => (0x0, gpu.live_nvd_khz, 0x00, 0x0000_0000), // NVDCLK
@@ -8085,14 +8305,24 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 if count == 0 || count > 32 || 8 + count * 16 > params.len() {
                     return NvStatus(0x3a);
                 }
+                let pascal_2x = gpu.is_pascal_non_gp100();
                 for i in 0..count {
                     let base = 8 + i * 16;
                     let pub_dom = get(params, base);
-                    let (clk_dom, flags, pct) = match pub_dom {
-                        0x1 => (0x0000_0001, 1, 100), // GRAPHICS -> GPCCLK
-                        0x4 => (0x0000_0010, 1, 100), // MEMORY -> MCLK
-                        0x8 => (0x0010_0000, 1, 100), // VIDEO -> NVDCLK
-                        _ => (0, 0, 0),
+                    let (clk_dom, flags, pct) = if pascal_2x {
+                        match pub_dom {
+                            0x1 => (0x0000_1000, 1, 50), // GRAPHICS -> GPC2CLK @ 50%
+                            0x4 => (0x0000_0010, 1, 100), // MEMORY -> MCLK @ 100%
+                            0x8 => (0x0000_8000, 0, 50), // VIDEO -> SYS2CLK @ 50%
+                            _ => (0, 0, 0),
+                        }
+                    } else {
+                        match pub_dom {
+                            0x1 => (0x0000_0001, 1, 100), // GRAPHICS -> GPCCLK
+                            0x4 => (0x0000_0010, 1, 100), // MEMORY -> MCLK
+                            0x8 => (0x0010_0000, 1, 100), // VIDEO -> NVDCLK
+                            _ => (0, 0, 0),
+                        }
                     };
                     put(params, base + 4, clk_dom);
                     put(params, base + 8, flags);
@@ -8112,63 +8342,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 status::OK
             }
             // 0x2080a026 `_nv058431rm` [A][O]: NV2080_CTRL_CMD_PERF_GET_VIRTUAL_PSTATE_INFO (532 bytes).
-            CMD_PERF_GET_VIRTUAL_PSTATE_INFO => {
-                if params.len() < 20 {
-                    return NvStatus(0x3a);
-                }
-                let count = get(params, 16) as usize;
-                if count > 32 || 20 + count * 16 > params.len() {
-                    return status::INVALID_ARGUMENT;
-                }
-                let vp = get(params, 0);
-                let idx: u8 = match vp {
-                    0 => params[4],
-                    0x0000_0200 => 0, // MID_POINT / NOMINAL
-                    0x0001_0000 => 1, // CUDA_MAX (boost 1530 MHz)
-                    0x0000_0800 => 2, // FULL_DEFLECTION / BASE (1290 MHz)
-                    0x0000_0400 => 3, // INFLECTION0 / BOOST (1530 MHz)
-                    0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0008 | 0x0000_0010
-                    | 0x0000_0020 | 0x0000_0040 | 0x0000_0080 | 0x0000_0100 | 0x0000_1000
-                    | 0x0000_2000 | 0x0000_4000 | 0x0000_8000 | 0x0002_0000 | 0x0004_0000
-                    | 0x0008_0000 | 0x0010_0000 | 0x0020_0000 | 0x0040_0000 | 0x0080_0000 => {
-                        return status::NOT_SUPPORTED;
-                    }
-                    _ => return status::INVALID_ARGUMENT,
-                };
-                if idx >= 4 {
-                    return status::NOT_SUPPORTED;
-                }
-                if vp != 0 {
-                    params[4] = idx;
-                }
-                let orig_flag = get(params, 8) & 0x1000_0000;
-                put(params, 8, 0x4 | orig_flag);
-                put(params, 12, 0x1); // P0
-                let (base_gpc_khz, boost_gpc_khz, default_mclk_khz) =
-                    GpuFacts::arch_clock_defaults(gpu.boot0);
-                let gpc_khz = match idx {
-                    1 | 3 => boost_gpc_khz,
-                    _ => base_gpc_khz,
-                };
-                let mclk_khz = if gpu.live_mclk_khz >= 400_000 {
-                    gpu.live_mclk_khz
-                } else {
-                    default_mclk_khz
-                };
-                for i in 0..count {
-                    let base = 20 + i * 16;
-                    let dom = get(params, base);
-                    let freq = match dom {
-                        0x0000_0001 => gpc_khz,  // GPCCLK
-                        0x0000_0010 => mclk_khz, // MCLK
-                        _ => 0,
-                    };
-                    put(params, base + 4, 0);
-                    put(params, base + 8, freq);
-                    put(params, base + 12, 0);
-                }
-                status::OK
-            }
+            CMD_PERF_GET_VIRTUAL_PSTATE_INFO => perf_get_virtual_pstate_info_body(gpu, params),
             // 0x2080a084 `_nv058403rm` [A][O]: perf P-state / boost capabilities (4 bytes).
             CMD_PERF_GET_CAPS => {
                 if params.len() < 4 {

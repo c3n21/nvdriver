@@ -1940,6 +1940,11 @@ pub(crate) unsafe fn update_live_telemetry(
             v
         };
         let boot = nv_rs_core::gpu::chip_arch::BootId::decode(f.boot0, 0);
+        if f.vbios_clocks.is_none() && boot.boot0_arch == 0x130 && boot.boot0_impl == 0x6 {
+            if let Some(vc) = crate::gp106_vbios::vbios_clocks(gpu_id) {
+                f.apply_vbios_clocks(vc);
+            }
+        }
         // GP106 with a provider from its PROM image (gp106_vbios_prom=1): the
         // 580 THERM channel path (_nv016168rm -> _nv059099rm -> _nv059302rm),
         // read-only. Without it GP106 keeps the 0x20400 read below, which is

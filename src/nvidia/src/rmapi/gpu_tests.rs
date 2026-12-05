@@ -8797,3 +8797,206 @@ fn inforom_object_version_matches_stock_gtx_1060_when_live_inforom_scanned() {
     assert_eq!(st, status::OK.0);
     assert_eq!(ecc, *b"ECC\x05\x00");
 }
+
+#[test]
+fn gp106_inforom_object_version_geforce_without_valid_inforom() {
+    // Stock GTX 1060 [O]: OBD -> OK 1.1; PWR/CFG/EEN/PBL -> 0x57 (OBJECT_NOT_FOUND).
+    let mut obd = *b"OBD\x00\x00";
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_014b, &mut obd),
+        status::OK.0
+    );
+    assert_eq!(obd, *b"OBD\x01\x01");
+
+    for tag in [*b"PWR", *b"CFG", *b"EEN", *b"PBL", *b"ECC"] {
+        let mut req = [tag[0], tag[1], tag[2], 0, 0];
+        let st = subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_014b, &mut req);
+        assert_eq!(st, status::OBJECT_NOT_FOUND.0, "tag {tag:?}");
+    }
+}
+
+#[test]
+fn gp106_clock_reporting_matches_stock_domains_and_vbios_clocks() {
+    // 0x20809064 public -> internal domain mapping on GP106 [O]:
+    // 0x1 (GRAPHICS) -> 0x1000 (GPC2CLK) flg=1 pct=50
+    // 0x4 (MEMORY)   -> 0x10   (MCLK)    flg=1 pct=100
+    // 0x8 (VIDEO)    -> 0x8000 (SYS2CLK) flg=0 pct=50
+    for (pub_dom, exp_clk, exp_flg, exp_pct) in [
+        (0x1u32, 0x1000u32, 1u32, 50u32),
+        (0x4, 0x10, 1, 100),
+        (0x8, 0x8000, 0, 50),
+    ] {
+        let mut buf = [0u8; 520];
+        put(&mut buf, 4, 1);
+        put(&mut buf, 8, pub_dom);
+        assert_eq!(
+            subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_9064, &mut buf),
+            status::OK.0
+        );
+        assert_eq!(get(&buf, 12), exp_clk);
+        assert_eq!(get(&buf, 16), exp_flg);
+        assert_eq!(get(&buf, 20), exp_pct);
+    }
+
+    // Hand-built minimal BIT P v2 VBIOS image (relocated off offset 0 per rom_bit::locate).
+    let mut rom = std::vec![0u8; 0x300];
+    rom[0..6].copy_from_slice(b"\xff\xb8BIT\x00");
+    rom[6..8].copy_from_slice(&0x0100u16.to_le_bytes());
+    rom[8] = 12; // hdr_size
+    rom[9] = 6; // tok_size
+    rom[10] = 1; // tok_cnt
+    let sum = rom[0..12].iter().fold(0u8, |acc, &b| acc.wrapping_add(b));
+    rom[11] = sum.wrapping_neg();
+    // Token 'P' v2 at 0x0c -> 64-byte table at 0x40
+    rom[12..18].copy_from_slice(&[b'P', 2, 0x40, 0, 0x40, 0]);
+    // Perf token: +0x00 = pstate_tbl (0x90), +0x38 = vpstate_tbl (0x140)
+    rom[0x40..0x44].copy_from_slice(&0x90u32.to_le_bytes());
+    rom[0x78..0x7c].copy_from_slice(&0x140u32.to_le_bytes());
+    // P-state table at 0x90: [0x50, 10, 3, 2, 6, 9, 0, 7] (initial_level = 7 -> P8)
+    rom[0x90..0x98].copy_from_slice(&[0x50, 10, 3, 2, 6, 9, 0, 7]);
+    // Record 0 (P8, level=7) at 0x9a: GPC2CLK nom=1215 min=278 max=1215, MCLK=405
+    let r0 = 0x9a;
+    rom[r0] = 7;
+    rom[r0 + 3..r0 + 5].copy_from_slice(&1215u16.to_le_bytes());
+    rom[r0 + 5..r0 + 9].copy_from_slice(&(278u32 | (1215u32 << 14)).to_le_bytes());
+    rom[r0 + 3 + 12..r0 + 5 + 12].copy_from_slice(&405u16.to_le_bytes());
+    rom[r0 + 5 + 12..r0 + 9 + 12].copy_from_slice(&(405u32 | (405u32 << 14)).to_le_bytes());
+    // Record 1 (P0, level=15) at 0x9a + 57: GPC2CLK nom=1139 min=278 max=3822, MCLK=4004
+    let r1 = 0x9a + 57;
+    rom[r1] = 15;
+    rom[r1 + 3..r1 + 5].copy_from_slice(&1139u16.to_le_bytes());
+    rom[r1 + 5..r1 + 9].copy_from_slice(&(278u32 | (3822u32 << 14)).to_le_bytes());
+    rom[r1 + 3 + 12..r1 + 5 + 12].copy_from_slice(&4004u16.to_le_bytes());
+    rom[r1 + 5 + 12..r1 + 9 + 12].copy_from_slice(&(4004u32 | (4004u32 << 14)).to_le_bytes());
+    // VPState table at 0x140: [0x20, 0x10, 1, 2, 4, 10, 0]
+    rom[0x140..0x147].copy_from_slice(&[0x20, 0x10, 1, 2, 4, 10, 0]);
+    // VP[0] at 0x150: pstate=15 (P0), slot 0 = 3012 MHz, slot 2 = 4004 MHz
+    rom[0x150] = 15;
+    rom[0x151..0x155].copy_from_slice(&3012u32.to_le_bytes());
+    rom[0x159..0x15d].copy_from_slice(&4004u32.to_le_bytes());
+    // VP[1] at 0x150 + 41: pstate=15 (P0), slot 0 = 3417 MHz
+    rom[0x150 + 41] = 15;
+    rom[0x150 + 42..0x150 + 46].copy_from_slice(&3417u32.to_le_bytes());
+    crate::gpu::rom_bit::relocate_test_bit_header(&mut rom);
+
+    let vc = parse_gp106_vbios_clocks(&rom, (0, u32::MAX)).expect("parse gp106 vbios clocks");
+    assert_eq!(vc.boot_gpc_khz, 139_000);
+    assert_eq!(vc.boot_mclk_khz, 405_000);
+    assert_eq!(vc.base_gpc_khz, 1_506_000);
+    assert_eq!(vc.boost_gpc_khz, 1_708_500);
+    assert_eq!(vc.p0_mclk_khz, 4_004_000);
+
+    // 0x2080a026 (CUDA_MAX) reports VBIOS clocks instead of placeholder 1582000/1251000.
+    let mut vp = [0u8; 532];
+    put(&mut vp, 0, 0x0001_0000);
+    put(&mut vp, 16, 2);
+    put(&mut vp, 20, 0x0000_0001); // GPCCLK
+    put(&mut vp, 36, 0x0000_0010); // MCLK
+    assert_eq!(
+        subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |f| f.apply_vbios_clocks(vc),
+            0x2080_a026,
+            &mut vp
+        ),
+        status::OK.0
+    );
+    assert_eq!(get(&vp, 28), 1_708_500);
+    assert_eq!(get(&vp, 44), 4_004_000);
+
+    // 0x20809004 reflects live boot clock (GPC2CLK = 2 * 139 MHz = 278 MHz).
+    let mut clk = [0u8; 8 + 48];
+    put(&mut clk, 4, 1);
+    put(&mut clk, 12, 0x0000_1000); // GPC2CLK
+    assert_eq!(
+        subdevice_ctrl_for_facts(
+            0x1360_00a1,
+            0x1c03,
+            |f| f.apply_vbios_clocks(vc),
+            0x2080_9004,
+            &mut clk
+        ),
+        status::OK.0
+    );
+    assert_eq!(get(&clk, 16), 278_000);
+}
+
+#[test]
+fn gp106_perf_boost_non_runtime_and_info_nvlink_match_stock() {
+    // 0x2080200a non-runtime validation (580 _nv058095rm).
+    assert_eq!(perf_boost_non_runtime(0x12, u32::MAX), status::OK);
+    assert_eq!(perf_boost_non_runtime(0x12, 60), status::OK);
+    assert_eq!(perf_boost_non_runtime(0x10, 0), status::OK);
+    assert_eq!(perf_boost_non_runtime(0x12, 0), status::INVALID_ARGUMENT);
+    assert_eq!(perf_boost_non_runtime(0x11, 0), status::INVALID_ARGUMENT);
+
+    // Subdevice dispatch on GP106 without active runtime clock returns OK (stock [O]).
+    let mut boost = [0u8; 8];
+    put(&mut boost, 0, 0x12);
+    put(&mut boost, 4, u32::MAX);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_200a, &mut boost),
+        status::OK.0
+    );
+
+    // 0x20800102 index 0x11: 0 on GP106 [O], 1 on GV100.
+    let mut info = [0u8; 12];
+    put(&mut info, 0, 1);
+    put(&mut info, 4, 0x11);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_0102, &mut info),
+        status::OK.0
+    );
+    assert_eq!(get(&info, 8), 0);
+
+    put(&mut info, 8, 0);
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1400_00a1, 0x1db5, |_| {}, 0x2080_0102, &mut info),
+        status::OK.0
+    );
+    assert_eq!(get(&info, 8), 1);
+
+    // 0x20803002 NVLINK_STATUS: all zeros on GP106 [O].
+    let mut nvl = [0xffu8; 13344];
+    assert_eq!(
+        subdevice_ctrl_for_facts(0x1360_00a1, 0x1c03, |_| {}, 0x2080_3002, &mut nvl),
+        status::OK.0
+    );
+    assert_eq!(get(&nvl, 0), 0);
+
+    // 0x13a P2P_CAPS_MATRIX: loopback is 0 when p2p_loopback_supported is false [O].
+    struct GeForceGpu;
+    impl super::client::SystemView for GeForceGpu {
+        fn probed(&self, index: usize) -> Option<super::client::ProbedGpu> {
+            (index == 0).then_some(super::client::ProbedGpu {
+                gpu_id: 0x0100,
+                extra: false,
+                excluded: false,
+            })
+        }
+        fn attached(&self, index: usize) -> Option<super::client::AttachedGpu> {
+            (index == 0).then_some(super::client::AttachedGpu {
+                gpu_id: 0x0100,
+                gpu_instance: 0,
+                device_instance: 0,
+                subdevice_instance: 0,
+                board_id: 0,
+                numa_id: 0,
+                sli_status: 0,
+                flags: super::client::IdFlags::default(),
+            })
+        }
+        fn imex_channel_count(&self) -> u32 {
+            0
+        }
+        fn p2p_loopback_supported(&self, _gpu_id: u32) -> bool {
+            false
+        }
+    }
+    let mut mat = [0u8; 1352];
+    put(&mut mat, 0, 1);
+    put(&mut mat, 8, 0x0100);
+    assert_eq!(super::client::p2p_caps_matrix(&GeForceGpu, &mut mat), status::OK);
+    assert_eq!(get(&mat, 72), 0);
+}

@@ -362,6 +362,20 @@ impl SystemView for GpuTable {
         }
         mask
     }
+    fn p2p_loopback_supported(&self, gpu_id: u32) -> bool {
+        let Some(gpu) = self
+            .gpus
+            .iter()
+            .flatten()
+            .find(|g| g.card.gpu_id == gpu_id)
+        else {
+            return true;
+        };
+        let Some(facts) = gpu.facts.as_ref() else {
+            return true;
+        };
+        !(facts.is_pascal_non_gp100() && facts.active_nvlink_mask == 0)
+    }
     fn fabric(&self) -> [bool; 3] {
         self.props.fabric
     }

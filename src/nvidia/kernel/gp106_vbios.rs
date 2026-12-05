@@ -85,6 +85,76 @@ fn record_provider(gpu_id: u32, provider: u8, pointers: (u32, u32)) {
     }
 }
 
+/// `(gpu_id, valid, [10 u32s of VbiosClockInfo])` slots; 0 = free/absent.
+static CLOCK_INFOS: [(AtomicU32, AtomicU32, [AtomicU32; 10]); 8] = [const {
+    (
+        AtomicU32::new(0),
+        AtomicU32::new(0),
+        [
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+            AtomicU32::new(0),
+        ],
+    )
+}; 8];
+
+fn record_clocks(gpu_id: u32, vc: nv_rs_core::rmapi::gpu::VbiosClockInfo) {
+    let vals = [
+        vc.boot_gpc_khz,
+        vc.boot_xbar_khz,
+        vc.boot_sys_khz,
+        vc.boot_mclk_khz,
+        vc.boot_nvd_khz,
+        vc.base_gpc_khz,
+        vc.boost_gpc_khz,
+        vc.p0_gpc_max_khz,
+        vc.p0_mclk_khz,
+        vc.p0_nvd_max_khz,
+    ];
+    for (id, valid, slots) in CLOCK_INFOS.iter() {
+        let current = id.load(Ordering::Acquire);
+        if current == gpu_id
+            || (valid.load(Ordering::Acquire) == 0
+                && id.compare_exchange(0, gpu_id, Ordering::AcqRel, Ordering::Acquire).is_ok())
+        {
+            for (slot, val) in slots.iter().zip(vals.iter()) {
+                slot.store(*val, Ordering::Release);
+            }
+            valid.store(1, Ordering::Release);
+            return;
+        }
+    }
+}
+
+/// Board-specific VBIOS P-state/VPState clocks parsed for `gpu_id`, if captured.
+pub(crate) fn vbios_clocks(gpu_id: u32) -> Option<nv_rs_core::rmapi::gpu::VbiosClockInfo> {
+    CLOCK_INFOS.iter().find_map(|(id, valid, slots)| {
+        if valid.load(Ordering::Acquire) != 0 && id.load(Ordering::Acquire) == gpu_id {
+            Some(nv_rs_core::rmapi::gpu::VbiosClockInfo {
+                boot_gpc_khz: slots[0].load(Ordering::Acquire),
+                boot_xbar_khz: slots[1].load(Ordering::Acquire),
+                boot_sys_khz: slots[2].load(Ordering::Acquire),
+                boot_mclk_khz: slots[3].load(Ordering::Acquire),
+                boot_nvd_khz: slots[4].load(Ordering::Acquire),
+                base_gpc_khz: slots[5].load(Ordering::Acquire),
+                boost_gpc_khz: slots[6].load(Ordering::Acquire),
+                p0_gpc_max_khz: slots[7].load(Ordering::Acquire),
+                p0_mclk_khz: slots[8].load(Ordering::Acquire),
+                p0_nvd_max_khz: slots[9].load(Ordering::Acquire),
+            })
+        } else {
+            None
+        }
+    })
+}
+
 /// Maximum PROM buffer capacity for `copy_prom_into`.
 pub(crate) fn prom_copy_capacity() -> Result<usize, i32> {
     PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic)
@@ -193,6 +263,12 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
     unsafe { nv_rs_bringup_note(pci, NOTE_PROVIDER, provider.map_or(u32::MAX, u32::from)) };
     if let Some(provider) = provider {
         record_provider(gpu_id, provider, acquired.pointers);
+    }
+    if acquired.images != 0 && acquired.pci_match {
+        if let Some(vc) = nv_rs_core::rmapi::gpu::parse_gp106_vbios_clocks(image, acquired.pointers)
+        {
+            record_clocks(gpu_id, vc);
+        }
     }
     // The lab copy is published whatever the validation said: it is data for
     // analysis, not a VBIOS source.
