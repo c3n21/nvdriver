@@ -11,8 +11,8 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L short name REA; dispatch ctx_255b8c7ce2e0) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-TRA trace analyser; dispatch ctx_b68a6627f8ed) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L short name REA; dispatch ctx_8edbf4d5d308) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| pi (ChatGPT Plus) | `pi` | BUSY (T-M9B display DCB slice; dispatch ctx_d463a6853861) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -37,6 +37,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
 | 12-05 | T-M2I offline control replies | antigravity (no-long-commands) | REA + impl | 5 replies fixed; 2 test bugs (missing import; control sent to the subdevice instead of a 0x208f object) fixed by the orchestrator | medium |
 | 12-05 | T-M2J live controls | antigravity (no-long-commands) | REA + impl | PCIe + timer correct; passthru approximated first, exact on the 2nd round (Hyper-V condition verified); C did not compile on 7.3 (cpuid), test mock used non-existent Engine methods: fixed by the orchestrator | high: 2 rounds + 2 build fixes |
+| 12-05 | T-TRA mmiotrace analyser | pi | tool | done in 1 pass, tests green; asked a scoped design question first | low |
 | 12-05 | T-M2K GR ctx-buffer REA | pi | REA | partial; gate correctly not met; Unicorn reproduction of our value | low |
 | 12-05 | T-M2H interrupt latency REA | pi | REA | done, careful; gate correctly not met offline | low |
 | 12-05 | T-M9A display REA | antigravity | REA | done in 1 pass; 4 addresses spot-checked against the disassembly, correct | low |
@@ -75,10 +76,11 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M9A | DONE (report, merged 19b57012): 580 binds EVO v02_08 (DispIpHal 7; 0x9870/0x987d/0x927c/0x917x); nvdriver's modeset only drives NvDisplay (0xc370+) and stubs display on non-GSP GPUs; two NV0073 ids differ from 580 (0x00730107/0108). Next: EVO slice; unknowns need the lab (0x610018 value, SUPERVISOR/VPLL/SOR sequence, DCB port map) and a monitor | antigravity | — | done |
 | T-M2I | DONE (merged 624d7b39 + orchestrator test fixes 03b3c5ca): 0x1f0, 0x202, 0x205, 0x208f1105, 0x2080a097 +0x488 now match stock; others blocked or moved to T-M2J/T-M2K (m2i-controls.md) | antigravity | — | done (offline; not yet on hardware) |
 | T-M2J | DONE (merged 59f2081d + orchestrator build fixes e0a1d977): 0x20801823 idx 3/6 live LNKCAP, 0x20800406 live CPU/PTIMER pairs, 0x00800289 via 580's 4-entry CPUID signature table (Xen/VMware/Hyper-V/KVM). Gap: GPU+0x4de7 gate not modelled. Offline only so far | antigravity | — | done |
-| T-M2L | Short name 0x20800111 (PMU-keyed decryption path at 0x603a1c) REA | antigravity | ctx_255b8c7ce2e0, worktree gp106-m2l-short-name | dispatched |
+| T-M2L | Short name 0x20800111 (PMU-keyed decryption path at 0x603a1c) REA | antigravity | ctx_8edbf4d5d308 (retry after "bash not found"), worktree gp106-m2l-short-name | dispatched |
 | T-M2H | DONE (report, merged ef08a08f): the 8 polls come from CUDA's scoped stall-service fallback; nvdriver has no GP106 async completion IRQ owner; the stock trace decides | pi | — | done |
 | T-M2K | PARTIAL (report, merged 36178247): 0x20801218 is a sorted descriptor-span estimate incl. shared globals, not per-channel VRAM; stock code reproduces our 0x31f000 from our inputs; stock's GP106 descriptor list unresolved offline (a stock 0x20801219 reply on the same channel would settle it). Low priority: reporting only | pi | — | parked |
-| T-TRA | mmiotrace analyser (phases, PMU DMEM/queue decode, per-report checklist, diff) + tests, ready for the stock trace | pi | ctx_b68a6627f8ed, worktree gp106-trace-analyze | dispatched |
+| T-TRA | DONE (merged 4870a593): tools/gp106/mmiotrace_analyze.py (phases, pmu, regs, checklist, diff), 8 tests; PMU decoder labels only fully observed DMEM frames, FBQ payloads not attributed | pi | — | done (not yet run on a real trace) |
+| T-M9B | Display slice offline: verify NV0073 ids, board DCB port map (host tool), DCB-only NV0073 controls for GP106, wiring plan | pi | ctx_d463a6853861, worktree gp106-m9b-dcb | dispatched |
 | T-M2G | DONE (report only, merged 8efea895): stock user heap end 0x17b1d0000 on the contiguous branch; internal/reserved split not unique offline (two synthetic Unicorn cases); our signed shadow at 0x178000000 sits inside stock's user heap, so only a single ownership map can fix it. Implementation blocked on board inputs (the m2g lab checklist: mostly visible in the stock mmiotrace) and a capacity proof for dynamic VRAM | pi | — | done |
 
 ## Pending user decision
