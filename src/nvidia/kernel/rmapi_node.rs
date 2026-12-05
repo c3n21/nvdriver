@@ -2118,6 +2118,10 @@ pub(crate) unsafe fn activate_legacy_runtime(
                 facts.bios_oem_version = oem;
             }
             if profile.id.is_pascal() {
+                // The registers 580's FB_GET_INFO_V2 producers read (`pascal_fb`).
+                facts.pascal_fb = Some(nv_rs_core::rmapi::pascal_fb::PascalFbRegisters::read(
+                    |offset| rd(u64::from(offset)),
+                ));
                 let ecc_ctl = rd(0x9a_050c);
                 if (ecc_ctl >> 20) != 0xbad && ecc_ctl != u32::MAX {
                     facts.ecc_enabled = (ecc_ctl & 1) != 0;

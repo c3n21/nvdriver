@@ -8299,3 +8299,156 @@ fn gp102_recorded_engine_list_is_board_scoped() {
         assert_eq!(params, expected, "boot={boot:08x} pci={pci:08x}");
     }
 }
+
+/// GP106 register words chosen so the 580 producers give the GTX 1060 answers: 6 FBPA/FBP
+/// slots with three fused off, 6 LTCs of two 128 KiB slices, GDDR5 (DDR mode 4). The
+/// register values are [A] (not read from the card); the outputs are [O] (stock 580 on the
+/// GTX 1060, reports/gp106/m2-transcript, cap-cuda_basic.jsonl).
+fn gtx1060_fb_registers() -> crate::rmapi::pascal_fb::PascalFbRegisters {
+    crate::rmapi::pascal_fb::PascalFbRegisters {
+        ptop_fbpa: 6,
+        fuse_fbpa_disable: 0x38,
+        fuse_fbpa_half: 0,
+        ptop_fbp: 6,
+        fuse_fbp_disable: 0x38,
+        ring_fbp: 3,
+        ring_ltc: 6,
+        ltc0_slices: 0x2000_0000,
+        ltc0_cache: 0x0002_0080,
+        fbio_broadcast: 4,
+    }
+}
+
+#[test]
+fn pascal_fb_producers_match_original_instructions() {
+    use crate::rmapi::pascal_fb::{PascalFbRegisters, REGISTERS};
+    // [E] Unicorn runs of _nv044800rm with GP106 bindings (m2-identity-rea.md §FB).
+    let base = gtx1060_fb_registers();
+    assert_eq!(base.bus_width(), 192);
+    let narrow = PascalFbRegisters {
+        fuse_fbpa_disable: 0x3c,
+        ..base
+    };
+    assert_eq!(narrow.bus_width(), 128);
+    let wide = PascalFbRegisters {
+        ptop_fbpa: 8,
+        fuse_fbpa_disable: 0xf0,
+        ..base
+    };
+    assert_eq!(wide.bus_width(), 256);
+    let half = PascalFbRegisters {
+        fuse_fbpa_half: 0xffff_ffff,
+        ..base
+    };
+    assert_eq!(half.bus_width(), 96);
+    // [E] _nv045288rm for every DDR mode (no mode yields the types 0xa/0xb that
+    // _nv041602rm answers as 5).
+    let types = (0..16).map(|mode| {
+        PascalFbRegisters {
+            fbio_broadcast: mode,
+            ..base
+        }
+        .info(0xd)
+        .unwrap()
+    });
+    assert!(types.eq([0, 7, 0, 6, 8, 0, 12, 15, 16, 0, 13, 14, 0, 0, 0, 0]));
+    // [E] _nv044886rm: ~fuse(0x21d38) & ((1 << OBJBUS+664) - 1).
+    assert_eq!(base.info(0x1a), Some(7));
+    // The reader takes the registers in REGISTERS order.
+    let read = PascalFbRegisters::read(|offset| {
+        REGISTERS.iter().position(|&r| r == offset).unwrap() as u32 + 1
+    });
+    assert_eq!((read.ptop_fbpa, read.fbio_broadcast), (1, 10));
+    assert_eq!(base.info(0x8), None);
+}
+
+#[test]
+fn gp106_identity_and_fb_info_match_stock_gtx1060() {
+    let mut node = Box::new(Node::new());
+    let mut gpu = v100(0);
+    gpu.card.pci_info.device_id = 0x1c03;
+    let mut facts = GpuFacts::new(0x1360_00a1, 0x1c03_10de, 0x3716_1458, 0xa1);
+    facts.bars = Some(PciBars {
+        bar0: 0xfd00_0000,
+        bar0_size: 16 << 20,
+        bar1: 0xe000_0000,
+        bar1_size: 256 << 20,
+        bar2: 0xf000_0000,
+        bar2_size: 32 << 20,
+    });
+    facts.vram_total_bytes = 6 << 30;
+    facts.video = Some(crate::rmapi::memory::VideoRegion {
+        base: 0,
+        last: (0x580000u64 << 10) - 1,
+    });
+    facts.pascal_fb = Some(gtx1060_fb_registers());
+    gpu.facts = Some(facts);
+    node.gpus.add(gpu).unwrap();
+    node.gpu_open(0).unwrap();
+    let who = caller(0, false, 1);
+    let h_client = root(&mut node, &who);
+    let block = device_block(h_client);
+    let (res, h_dev) = alloc(&mut node, &who, h_client, CLASS_DEVICE, &block);
+    assert_eq!(res, 0);
+    let (res, h_sub) = alloc(&mut node, &who, h_dev, CLASS_SUBDEVICE, &[0; 4]);
+    assert_eq!(res, 0);
+    let ctrl = |node: &mut Node, cmd: u32, buf: &mut [u8]| -> u32 {
+        let mut req = [0u8; 0x20];
+        req[0..4].copy_from_slice(&h_client.to_le_bytes());
+        req[4..8].copy_from_slice(&h_sub.to_le_bytes());
+        req[8..12].copy_from_slice(&cmd.to_le_bytes());
+        req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+        req[24..28].copy_from_slice(&(buf.len() as u32).to_le_bytes());
+        let call = Call {
+            caller: who,
+            escape: escape::RM_CONTROL,
+            control_node: true,
+        };
+        let mut vec = buf.to_vec();
+        let (rc, top) = escape_call(node, &call, &req, &mut vec);
+        assert_eq!(rc, 0);
+        buf.copy_from_slice(&vec);
+        word(&top, 28)
+    };
+
+    // [O] 0x20800110: "NVIDIA GeForce GTX 1060 6GB" (132-byte ASCII request).
+    let mut name = [0u8; 132];
+    assert_eq!(ctrl(&mut node, CMD_GPU_NAME_STRING, &mut name), 0);
+    assert_eq!(&name[4..32], b"NVIDIA GeForce GTX 1060 6GB\0");
+
+    // [O] The two 0x20801303 requests whose stock answers are register-derived:
+    // (BUS_WIDTH, FBP_COUNT, L2CACHE_SIZE, 0x18, RAM_TYPE, 0x17, RAM_SIZE) and
+    // (FBP_MASK, LTC_COUNT, LTS_COUNT).
+    for (request, stock) in [
+        (
+            &[0xb, 0x19, 0x1b, 0x18, 0xd, 0x17, 0x8][..],
+            &[0xc0, 3, 0x18_0000, 0, 8, 0, 0x60_0000][..],
+        ),
+        (&[0x1a, 0x22, 0x23][..], &[7, 6, 0xc][..]),
+    ] {
+        let mut fb = [0u8; 1028];
+        fb[0..4].copy_from_slice(&(request.len() as u32).to_le_bytes());
+        for (i, index) in request.iter().enumerate() {
+            fb[4 + 8 * i..8 + 8 * i].copy_from_slice(&(*index as u32).to_le_bytes());
+        }
+        assert_eq!(ctrl(&mut node, CMD_FB_INFO_V2, &mut fb), 0);
+        let got: Vec<u32> = (0..request.len()).map(|i| word(&fb, 8 + 8 * i)).collect();
+        assert_eq!(got, stock);
+    }
+
+    // Exact subsystem rows win over the generic row (580 rm_get_device_name order).
+    use crate::rmapi::pascal_fb::device_name;
+    assert_eq!(
+        device_name(0x1c20, 0x1028, 0x0802),
+        b"NVIDIA GeForce GTX 1060 with Max-Q Design"
+    );
+    assert_eq!(
+        device_name(0x1c20, 0x1458, 0x3716),
+        b"NVIDIA GeForce GTX 1060"
+    );
+    assert_eq!(
+        device_name(0x1c03, 0x1458, 0x3716),
+        b"NVIDIA GeForce GTX 1060 6GB"
+    );
+    assert_eq!(device_name(0x1cff, 0, 0), b"Unknown");
+}

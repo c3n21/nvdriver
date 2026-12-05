@@ -2486,6 +2486,9 @@ pub struct GpuFacts {
     pub gr_fs: Option<GrFloorsweeping>,
     /// Hardware FBPA/L2 ECC enabled state from `0x9a050c` bit 0 (`NV_PFB_FBPA_ECC_CONTROL`).
     pub ecc_enabled: bool,
+    /// Pascal framebuffer topology registers read at attach (`pascal_fb`); `None` keeps the
+    /// fixed answers of `0x20801303`.
+    pub pascal_fb: Option<crate::rmapi::pascal_fb::PascalFbRegisters>,
     /// Active GV100 NVLink link bitmask from `NV_PNVL_LINK_STATE` (`0xa10000 + 0x8000 * i`,
     /// bits `[7:0] == 3` ACTIVE). 0 on single-GPU VFIO / PCIe; 0x3f on 8-GPU SXM2 NVLink.
     pub active_nvlink_mask: u32,
@@ -2724,6 +2727,7 @@ impl GpuFacts {
             bars: None,
             gr_fs: None,
             ecc_enabled: false,
+            pascal_fb: None,
             active_nvlink_mask: 0,
             nvlink_links: [crate::gpu::nvlink::NvlinkLiveLinkInfo {
                 active: false,
@@ -3036,6 +3040,11 @@ pub fn pci_bar_info(bars: &PciBars, params: &mut [u8]) -> NvStatus {
 
 /// 0x20800110 `NV2080_CTRL_CMD_GPU_GET_NAME_STRING` (`_nv057825rm` [A], 132 bytes in 580,
 /// 68 bytes in R620 `620.73.04`).
+///
+/// Pascal names come from 580's `rm_get_device_name` table (`pascal_fb::device_name`).
+/// 580's own handler (GPU+0x108 `_nv030641rm`) decrypts the name from a database selected
+/// by keys the PMU firmware reports; that path is not reproduced
+/// (reports/gp106/m2-identity-rea.md).
 pub fn gpu_name_string(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
     if params.len() < 8 {
         return status::INVALID_PARAM_STRUCT;
@@ -3049,6 +3058,14 @@ pub fn gpu_name_string(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
         0x1db8 => b"Tesla V100-SXM3-32GB",
         0x1d81 => b"NVIDIA TITAN V",
         0x1dba => b"Quadro GV100",
+        _ if matches!((gpu.boot0 >> 20) & 0x1ff, 0x130..=0x13f) => {
+            // Pascal: `rm_get_device_name` of 580.178.04 (see `pascal_fb::device_name`).
+            crate::rmapi::pascal_fb::device_name(
+                (gpu.pci_device_id >> 16) as u16,
+                gpu.pci_subsystem_id as u16,
+                (gpu.pci_subsystem_id >> 16) as u16,
+            )
+        }
         _ => {
             let arch = (gpu.boot0 >> 20) & 0x1ff;
             match arch {
@@ -3094,6 +3111,10 @@ pub fn gpu_name_string(gpu: &GpuFacts, params: &mut [u8]) -> NvStatus {
 }
 
 /// 0x20800111 `NV2080_CTRL_CMD_GPU_GET_SHORT_NAME_STRING` (`_nv057842rm` [A], 64 bytes).
+///
+/// The Pascal placeholder is not 580's answer: 580 (GPU+0x110 `_nv030699rm` ->
+/// `_nv000078rm`) returns the first string of the PMU-keyed, AES-encrypted name database
+/// entry ("GP106-A" on the GTX 1060 [O]), which has no plaintext copy in the binary.
 pub fn gpu_short_name_string(boot0: u32, params: &mut [u8]) -> NvStatus {
     clear(params);
     let arch = (boot0 >> 20) & 0x1ff;
@@ -3253,8 +3274,12 @@ fn fb_info_entry(
     explicit_heap_bytes: Option<u64>,
     allocated_vram_bytes: u64,
     largest_free_bytes: Option<u64>,
+    pascal: Option<&crate::rmapi::pascal_fb::PascalFbRegisters>,
     idx: u32,
 ) -> Option<u32> {
+    if let Some(value) = pascal.and_then(|registers| registers.info(idx)) {
+        return Some(value);
+    }
     let ram_kib = if usable_vram_bytes >= (1u64 << 20) {
         (usable_vram_bytes >> 10).min(u64::from(u32::MAX)) as u32
     } else if bars.bar1_size >= (1u64 << 30) {
@@ -3324,6 +3349,7 @@ pub fn fb_info_v2_with_heap(
         explicit_heap_bytes,
         allocated_vram_bytes,
         None,
+        None,
         params,
     )
 }
@@ -3334,6 +3360,7 @@ fn fb_info_v2_with_stats(
     explicit_heap_bytes: Option<u64>,
     allocated_vram_bytes: u64,
     largest_free_bytes: Option<u64>,
+    pascal: Option<&crate::rmapi::pascal_fb::PascalFbRegisters>,
     params: &mut [u8],
 ) -> NvStatus {
     let count = get(params, 0) as usize;
@@ -3348,6 +3375,7 @@ fn fb_info_v2_with_stats(
             explicit_heap_bytes,
             allocated_vram_bytes,
             largest_free_bytes,
+            pascal,
             idx,
         ) else {
             return status::INVALID_ARGUMENT;
@@ -3372,17 +3400,20 @@ pub fn fb_info_v1_with_usable(
         None,
         allocated_vram_bytes,
         None,
+        None,
         params,
         nested,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fb_info_v1_with_stats(
     bars: &PciBars,
     usable_vram_bytes: u64,
     explicit_heap_bytes: Option<u64>,
     allocated_vram_bytes: u64,
     largest_free_bytes: Option<u64>,
+    pascal: Option<&crate::rmapi::pascal_fb::PascalFbRegisters>,
     params: &[u8],
     nested: &mut [u8],
 ) -> NvStatus {
@@ -3401,6 +3432,7 @@ fn fb_info_v1_with_stats(
             explicit_heap_bytes,
             allocated_vram_bytes,
             largest_free_bytes,
+            pascal,
             idx,
         ) else {
             return status::INVALID_ARGUMENT;
@@ -7586,6 +7618,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
             ),
             CMD_FB_INFO_V1 | CMD_FB_INFO_V2 => match &gpu.bars {
                 Some(bars) => {
+                    let pascal = gpu.pascal_fb;
                     let (usable_vram, explicit_heap) = if gpu.vram_total_bytes != 0 {
                         (
                             gpu.vram_total_bytes,
@@ -7627,6 +7660,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                                     explicit_heap,
                                     used,
                                     largest_free,
+                                    pascal.as_ref(),
                                     params,
                                     self.nested,
                                 )
@@ -7637,6 +7671,7 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                                     explicit_heap,
                                     used,
                                     largest_free,
+                                    pascal.as_ref(),
                                     params,
                                 )
                             }
