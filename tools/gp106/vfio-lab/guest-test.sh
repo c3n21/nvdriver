@@ -49,6 +49,7 @@ stock)
     capture
     run smi_clocks 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE,SUPPORTED_CLOCKS
     run baseline 300 gp106_baseline 20
+    run lspci_after 20 lspci -nnvvv -s "$BDF"
     run smi_after 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE
     ;;
 rust)
@@ -77,6 +78,7 @@ rust)
     run smi_q 90 nvidia-smi -q
     capture
     run baseline 300 gp106_baseline 20
+    run lspci_after 20 lspci -nnvvv -s "$BDF"
     dmesg >"$R/dmesg-after-baseline.txt"
     umount /sys/module /proc/driver 2>/dev/null
     umount /dev/nvidia0 /dev/nvidia-uvm /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null
