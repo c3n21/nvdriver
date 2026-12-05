@@ -11,7 +11,7 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2J fix round; dispatch ctx_fb2bac1a67a7) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2L short name REA; dispatch ctx_255b8c7ce2e0) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
 | pi (ChatGPT Plus) | `pi` | BUSY (T-TRA trace analyser; dispatch ctx_b68a6627f8ed) | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
@@ -36,7 +36,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | T-M2F WPR teardown fix | antigravity (no-long-commands) | REA + impl | works on hardware first try (rmmod rc 0, both paths) | low: validated clean first pass |
 | 12-05 | T-M7A MCLK REA | pi | REA | partial, gate correctly not met | low |
 | 12-05 | T-M2I offline control replies | antigravity (no-long-commands) | REA + impl | 5 replies fixed; 2 test bugs (missing import; control sent to the subdevice instead of a 0x208f object) fixed by the orchestrator | medium |
-| 12-05 | T-M2J live controls | antigravity (no-long-commands) | REA + impl | PCIe + timer correct; passthru approximated instead of derived -> sent back | medium: approximation presented as derived |
+| 12-05 | T-M2J live controls | antigravity (no-long-commands) | REA + impl | PCIe + timer correct; passthru approximated first, exact on the 2nd round (Hyper-V condition verified); C did not compile on 7.3 (cpuid), test mock used non-existent Engine methods: fixed by the orchestrator | high: 2 rounds + 2 build fixes |
 | 12-05 | T-M2K GR ctx-buffer REA | pi | REA | partial; gate correctly not met; Unicorn reproduction of our value | low |
 | 12-05 | T-M2H interrupt latency REA | pi | REA | done, careful; gate correctly not met offline | low |
 | 12-05 | T-M9A display REA | antigravity | REA | done in 1 pass; 4 addresses spot-checked against the disassembly, correct | low |
@@ -59,7 +59,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 - A pi dispatch whose last turn failed on a rate limit does not take `send` messages ("delivery waits until a person continues the chat"). worker-stop it (the worktree is kept), then `worker-start --task <task> --retry-of <dispatch> --worktree path:<worktree>`, then send the resume note to the new dispatch.
 
 - antigravity: strong at REA analysis and producing a large code change in one pass. It twice ended its turn while a long-running build or test was still running (T-M6B1), and it never ran its own new unit tests, so 5 of them were broken: hand-built BIT headers at offset 0, which is the not-found sentinel. For tasks that end in long validation, either tell it to finish validation in the foreground before reporting, or plan to validate in-house.
-- antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4).
+- antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4, T-M2I 2, T-M2J 2). It invents trait methods in test mocks: tell it to base mocks on channel::NoEngine. It may present a simplification as derived (T-M2J passthru): spot-check every claimed derivation against the disassembly.
 - pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B).
 
 ## Active tasks
@@ -74,7 +74,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M7A | PARTIAL (evidence merged c1d68f89): stock SEQ path verified; board-instantiated up/down scripts, strap/P0 inputs, timing/MRS/training, interlocks and rollback unresolved offline. Like T-M5B3, needs runtime evidence from stock | pi | — | parked pending the user's tracing decision |
 | T-M9A | DONE (report, merged 19b57012): 580 binds EVO v02_08 (DispIpHal 7; 0x9870/0x987d/0x927c/0x917x); nvdriver's modeset only drives NvDisplay (0xc370+) and stubs display on non-GSP GPUs; two NV0073 ids differ from 580 (0x00730107/0108). Next: EVO slice; unknowns need the lab (0x610018 value, SUPERVISOR/VPLL/SOR sequence, DCB port map) and a monitor | antigravity | — | done |
 | T-M2I | DONE (merged 624d7b39 + orchestrator test fixes 03b3c5ca): 0x1f0, 0x202, 0x205, 0x208f1105, 0x2080a097 +0x488 now match stock; others blocked or moved to T-M2J/T-M2K (m2i-controls.md) | antigravity | — | done (offline; not yet on hardware) |
-| T-M2J | Live-value controls: 0x20801823 idx 3/6 and 0x20800406 accepted; 0x00800289 sent back (used X86_FEATURE_HYPERVISOR instead of 580's CPUID signature table + PCI checks) | antigravity | ctx_fb2bac1a67a7 (follow-up), worktree gp106-m2j-live-controls | fix requested |
+| T-M2J | DONE (merged 59f2081d + orchestrator build fixes e0a1d977): 0x20801823 idx 3/6 live LNKCAP, 0x20800406 live CPU/PTIMER pairs, 0x00800289 via 580's 4-entry CPUID signature table (Xen/VMware/Hyper-V/KVM). Gap: GPU+0x4de7 gate not modelled. Offline only so far | antigravity | — | done |
+| T-M2L | Short name 0x20800111 (PMU-keyed decryption path at 0x603a1c) REA | antigravity | ctx_255b8c7ce2e0, worktree gp106-m2l-short-name | dispatched |
 | T-M2H | DONE (report, merged ef08a08f): the 8 polls come from CUDA's scoped stall-service fallback; nvdriver has no GP106 async completion IRQ owner; the stock trace decides | pi | — | done |
 | T-M2K | PARTIAL (report, merged 36178247): 0x20801218 is a sorted descriptor-span estimate incl. shared globals, not per-channel VRAM; stock code reproduces our 0x31f000 from our inputs; stock's GP106 descriptor list unresolved offline (a stock 0x20801219 reply on the same channel would settle it). Low priority: reporting only | pi | — | parked |
 | T-TRA | mmiotrace analyser (phases, PMU DMEM/queue decode, per-report checklist, diff) + tests, ready for the stock trace | pi | ctx_b68a6627f8ed, worktree gp106-trace-analyze | dispatched |
