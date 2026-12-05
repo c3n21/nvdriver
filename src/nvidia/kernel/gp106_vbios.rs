@@ -32,6 +32,9 @@ const NOTE_EXPANSION: u32 = 0x4c47_01e5; // OBJVBIOS+124c
 const NOTE_BASE_IMAGE: u32 = 0x4c47_01e6; // OBJVBIOS+1250
 const NOTE_PROVIDER: u32 = 0x4c47_01e7; // GPU channel provider, or 0xffffffff
 const NOTE_TSENSE: u32 = 0x4c47_01e8; // +i: raw 0x20460 + 4i, i = 0..3
+// PROM walk failure detail: variant << 24 | value (1 Io status, 2 Unsupported status, 3 Bounds,
+// 4 NonProgressing, 5 Capacity, 6 InvalidData byte).
+const NOTE_PROM_DETAIL: u32 = 0x4c47_01ec;
 
 /// (gpu_id, provider + 1) pairs; 0 = free slot. Written once per GPU at first
 /// open, read by the telemetry tick.
@@ -93,7 +96,19 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
         // GPU+0xcec: PCI device/vendor from the BAR0 config mirror (_nv030601rm).
         let packed_pci = guard.read(0x8_8000)?;
         let acquired = gp106_vbios::acquire(selection, &mut guard, data, packed_pci).map_err(|e| match e {
-            gp106_vbios::Error::Prom(_) => -5,
+            gp106_vbios::Error::Prom(detail) => {
+                use nv_rs_core::gpu::rom_prom::Error as P;
+                let code = match detail {
+                    P::Io(status) => 1 << 24 | (status.0 & 0xff_ffff),
+                    P::Unsupported(status) => 2 << 24 | (status.0 & 0xff_ffff),
+                    P::Bounds => 3 << 24,
+                    P::NonProgressing => 4 << 24,
+                    P::Capacity => 5 << 24,
+                    P::InvalidData(byte) => 6 << 24 | u32::from(byte),
+                };
+                unsafe { nv_rs_bringup_note(pci, NOTE_PROM_DETAIL, code) };
+                -5
+            }
             gp106_vbios::Error::Length(_) => -27,
             gp106_vbios::Error::NoImage => -61,
             gp106_vbios::Error::Buffer => -12,

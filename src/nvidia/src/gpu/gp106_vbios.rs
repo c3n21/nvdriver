@@ -17,20 +17,15 @@
 //! getters do (`_nv059988rm`, `_nv060093rm`, ...): a pointer above
 //! OBJVBIOS+1250 moves by OBJVBIOS+124c ([`super::gr_level::vbios_expansion`]).
 use super::{
-    gr_level::vbios_expansion,
+    gr_level::VbiosExpansion,
     registers::RegisterIo,
     rom::PromSelection,
     rom_bit,
-    rom_descriptors::Descriptor,
     rom_prom::{self, Reader},
     rom_validate,
 };
 use nv_rs_abi::NvStatus;
 
-/// Storage for the image list; the GP106 board ROM has three images. Kept at
-/// four so the list is built without `memset`/`memcpy` in the kernel object;
-/// a fifth image is `rom_prom::Error::Capacity` (fail closed, no copy).
-pub const IMAGES: usize = 4;
 /// Source flags `_nv059933rm` passes for PROM (PCI id match | checksum).
 pub const PROM_SOURCE_FLAGS: u32 = 0x21;
 
@@ -74,17 +69,38 @@ pub fn acquire<I: RegisterIo>(
     buffer: &mut [u8],
     packed_pci: u32,
 ) -> Result<Acquired, Error> {
-    let walk = Reader::new(selection, io).descriptors::<IMAGES>();
-    let entries: &[Descriptor] = match &walk {
-        Ok(list) => list.entries(),
-        Err(rom_prom::Error::InvalidData(_)) => &[],
-        Err(error) => return Err(Error::Prom(*error)),
-    };
-    let bytes = match entries.last() {
-        Some(last) => last
-            .relative_offset
-            .checked_add(last.bytes)
-            .ok_or(Error::Prom(rom_prom::Error::Bounds))? as usize,
+    // Streamed: 580 keeps an allocated node per image (`_nv060125rm`), so no image count
+    // limit applies here; the walk stays bounded by offset progress and the PROM window.
+    let mut images = 0usize;
+    let mut code_types = [0u8; 4];
+    let mut end = None;
+    let mut expansion = VbiosExpansion::default();
+    let walk = Reader::new(selection, io).descriptors_with(None, |d| {
+        if let Some(slot) = code_types.get_mut(images) {
+            *slot = d.code_type;
+        }
+        images += 1;
+        end = Some(
+            d.relative_offset
+                .checked_add(d.bytes)
+                .ok_or(rom_prom::Error::Bounds)?,
+        );
+        expansion.push(d.relative_offset, d.bytes, d.code_type);
+        Ok(())
+    });
+    match walk {
+        Ok(_) => {}
+        // No valid image chain: copy the whole selected capacity, as before.
+        Err(rom_prom::Error::InvalidData(_)) => {
+            images = 0;
+            code_types = [0; 4];
+            end = None;
+            expansion = VbiosExpansion::default();
+        }
+        Err(error) => return Err(Error::Prom(error)),
+    }
+    let bytes = match end {
+        Some(end) => end as usize,
         None => selection.max_bytes(),
     };
     selection.validate_length(bytes).map_err(Error::Length)?;
@@ -103,19 +119,11 @@ pub fn acquire<I: RegisterIo>(
         .checked_add(4)
         .and_then(|at| target.get(at..at.checked_add(4)?))
         .is_some_and(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]) == packed_pci);
-    let mut code_types = [0u8; 4];
-    for (slot, d) in code_types.iter_mut().zip(entries) {
-        *slot = d.code_type;
-    }
-    let pointers = vbios_expansion(
-        entries
-            .iter()
-            .map(|d| (d.relative_offset, d.bytes, d.code_type)),
-    );
+    let pointers = expansion.finish();
     Ok(Acquired {
         bytes,
         base,
-        images: entries.len() as u8,
+        images: images.min(usize::from(u8::MAX)) as u8,
         code_types,
         pci_match,
         pointers,
@@ -241,6 +249,32 @@ mod tests {
         // 124c = 0xe0 image offset (12 blocks) - legacy length (8 blocks).
         assert_eq!(got.pointers, (4 * 512, 8 * 512));
         assert!(io.reads > 0);
+    }
+
+    // [HW-own] The GTX 1060 board ROM has more than four images; a fixed four-entry list
+    // failed with Capacity (note 4c4701ec = 0x05000000). 580's list has no fixed bound.
+    #[test]
+    fn walks_more_than_four_images() {
+        let mut flash = image(0, 8, false, false);
+        flash.extend(image(3, 4, true, false));
+        flash.extend(image(0xe0, 4, false, false));
+        flash.extend(image(0xe0, 2, false, false));
+        flash.extend(image(3, 2, false, false));
+        flash.extend(image(0xe0, 2, true, true));
+        flash.resize(0x8000, 0xff);
+        let selection = PromSelection::select(0x13, 6, RuntimeVariant::PfMonolithic).unwrap();
+        let mut io = Prom {
+            flash: &flash,
+            reads: 0,
+        };
+        let mut buffer = std::vec![0u8; selection.max_bytes()];
+        let got = acquire(selection, &mut io, &mut buffer, 0x1c03_10de).unwrap();
+        assert_eq!(got.images, 6);
+        assert_eq!(got.bytes, 22 * 512);
+        assert_eq!(got.code_types, [0, 3, 0xe0, 0xe0]);
+        assert_eq!(&buffer[..got.bytes], &flash[..got.bytes]);
+        // First 0xe0 image at 12 blocks, legacy image 8 blocks.
+        assert_eq!(got.pointers, (4 * 512, 8 * 512));
     }
 
     #[test]

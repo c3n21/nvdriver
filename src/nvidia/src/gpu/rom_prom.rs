@@ -127,6 +127,29 @@ impl<'a, I: RegisterIo> Reader<'a, I> {
     /// Fresh list only. Caller must implement existing-list/GPU921 bypass
     /// before calling. Selected VBIOS168=060195 is false on this binding.
     pub fn descriptors<const N: usize>(&mut self) -> Result<Descriptors<N>, Error> {
+        let mut result = Descriptors {
+            image_base: 0,
+            entries: [Descriptor::default(); N],
+            count: 0,
+        };
+        result.image_base = self.descriptors_with(Some(N), |descriptor| {
+            result.entries[result.count] = descriptor;
+            result.count += 1;
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
+    /// The walk of [`Self::descriptors`], handing each image to `visit` in order instead of
+    /// storing it; returns the image base. `limit` reproduces a fixed list's capacity check
+    /// at its original point (before the extension reads); `None` walks every image, as
+    /// 580's allocated list (`_nv060125rm` -> `_nv052687rm` per node) does. The walk stays
+    /// bounded by offset progress and the PROM window.
+    pub fn descriptors_with(
+        &mut self,
+        limit: Option<usize>,
+        mut visit: impl FnMut(Descriptor) -> Result<(), Error>,
+    ) -> Result<u32, Error> {
         let mut base = 0;
         if !self.signature(0)? {
             let valid = match self.lookup_base()? {
@@ -145,11 +168,7 @@ impl<'a, I: RegisterIo> Reader<'a, I> {
                 return Err(Error::InvalidData(0x24));
             }
         }
-        let mut result = Descriptors {
-            image_base: base,
-            entries: [Descriptor::default(); N],
-            count: 0,
-        };
+        let mut count = 0usize;
         let mut offset = base;
         let mut checksummed_end = 0;
         let mut relative = self.read(add(offset, 0x18)?, 2)?;
@@ -180,7 +199,7 @@ impl<'a, I: RegisterIo> Reader<'a, I> {
                 }
                 checksummed_end = end;
             }
-            if result.count == N {
+            if limit == Some(count) {
                 return Err(Error::Capacity);
             }
             let mut extension = add(relative, self.read(add(header, 0xa)?, 2)?)?;
@@ -193,15 +212,15 @@ impl<'a, I: RegisterIo> Reader<'a, I> {
                     }
                 }
             }
-            result.entries[result.count] = Descriptor {
+            visit(Descriptor {
                 relative_offset: offset - base,
                 bytes: next_blocks * 512,
                 extension_offset: extension,
                 code_type,
-            };
-            result.count += 1;
+            })?;
+            count += 1;
             if last != 0 {
-                return Ok(result);
+                return Ok(base);
             }
             let next = add(offset, next_blocks * 512)?;
             if next <= offset {

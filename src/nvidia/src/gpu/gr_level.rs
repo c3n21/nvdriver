@@ -221,20 +221,39 @@ pub struct OverrideTable {
 /// first image of code type 0, or zero (read from the pseudocode of
 /// `_nv059933rm`; the oracle covers `_nv059989rm`).
 pub fn vbios_expansion(images: impl Iterator<Item = (u32, u32, u8)>) -> (u32, u32) {
-    let (mut extended, mut legacy) = (None, None);
-    let (mut expansion, mut base) = (None, None);
+    let mut scan = VbiosExpansion::default();
     for (offset, length, code_type) in images {
+        scan.push(offset, length, code_type);
+    }
+    scan.finish()
+}
+
+/// [`vbios_expansion`] one image at a time, for callers that walk the image chain without
+/// storing it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct VbiosExpansion {
+    extended: Option<u32>,
+    legacy: Option<u32>,
+    expansion: Option<u32>,
+    base: Option<u32>,
+}
+
+impl VbiosExpansion {
+    pub fn push(&mut self, offset: u32, length: u32, code_type: u8) {
         if code_type == 0xe0 {
-            extended = Some(offset);
+            self.extended = Some(offset);
         } else if code_type == 0 {
-            legacy = Some(length);
-            base.get_or_insert(length);
+            self.legacy = Some(length);
+            self.base.get_or_insert(length);
         }
-        if let (None, Some(extended), Some(legacy)) = (expansion, extended, legacy) {
-            expansion = Some(extended.wrapping_sub(legacy));
+        if let (None, Some(extended), Some(legacy)) = (self.expansion, self.extended, self.legacy) {
+            self.expansion = Some(extended.wrapping_sub(legacy));
         }
     }
-    (expansion.unwrap_or(0), base.unwrap_or(0))
+
+    pub fn finish(self) -> (u32, u32) {
+        (self.expansion.unwrap_or(0), self.base.unwrap_or(0))
+    }
 }
 
 fn bytes<const N: usize>(image: &[u8], offset: u32) -> Option<[u8; N]> {
