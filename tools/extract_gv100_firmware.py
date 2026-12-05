@@ -141,6 +141,30 @@ GP107_HS_ACR_RECORDS = (
     (0x3b, 0x114fd10, 0x4, 0x4, 0xa),
     (0x3a, 0x114fd28, 0x4, 0x4, 0xa),
 )
+# GP106 (chip HAL 0x20), reports/gp106/m4-pmu-rea.md and tools/gp106/pmu_hal_diff.py:
+# the original binds the same PMU LS getter _nv052098rm (bundle 0x1143768),
+# PMU signature getter _nv052124rm (0x114b120), SEC2 LS getter _nv055720rm
+# (0x11404c8), HS ACR getter _nv016888rm (0x1143150) and SEC2 HS loader getter
+# _nv055663rm (0x11401d8) as GP107, and the DPU getter _nv023245rm (0x1146300)
+# at its display IP. Only the NVDEC LS getters differ: OBJBSP +0x288
+# _nv018327rm, +0x2c8 _nv018301rm and +0x2e8 _nv018350rm.
+GP106_NVDEC_RECORDS = (
+    (0, 0x1147160, 0x38300, 0x19ac9, 0xb),
+    (0, 0x1147130, 0x16c, 0xac, 0xb),
+    (0, 0x11475e0, 0xc0, 0xc0, 2),
+)
+# The HS ACR pack of tools/gp106/acr_firmware.py, reproduced from the static
+# bundles: the six HS records, the SEC2 HS boot loader the SEC2 getter
+# selects, then the PMU and SEC2 LS bundles and the PMU LS signature.
+GP106_SEC2_LOADER_BUNDLE = 0x11401d8
+GP106_SEC2_LOADER_RECORDS = (
+    (0x23, 0x1153d60, 0x300, 0x12f, 0xb),
+    (0x12, 0x1153d78, 0x18, 0x18, 2),
+)
+GP106_MANIFESTS = {
+    "gp106-acr": Path("reports/gp106/gp106-acr-firmware.json"),
+    "gp106-pmu": Path("reports/gp106/gp106-pmu-firmware.json"),
+}
 PACK_DIRECTORY = Path("nvidia-rs/580.178.04")
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
@@ -248,6 +272,10 @@ def parse_args(argv=None):
                            help="extract the GP107 light-secure controller firmware")
     selection.add_argument("--gp107-acr", dest="family", action="store_const", const="gp107-acr",
                            help="extract the GP107 high-secure ACR load firmware")
+    selection.add_argument("--gp106-pmu", dest="family", action="store_const", const="gp106-pmu",
+                           help="extract the GP106 light-secure controller firmware")
+    selection.add_argument("--gp106-acr", dest="family", action="store_const", const="gp106-acr",
+                           help="extract the GP106 high-secure ACR load firmware and loaders")
     parser.add_argument("--out", type=Path)
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--check", action="store_true",
@@ -257,21 +285,25 @@ def parse_args(argv=None):
 
 def main(argv=None) -> int:
     arguments = parse_args(argv)
-    gp107_only = arguments.family in ("gp107-pmu", "gp107-acr")
+    gp107_only = arguments.family in ("gp107-pmu", "gp107-acr", "gp106-pmu", "gp106-acr")
     default_name = arguments.family if gp107_only else "gv100"
     if arguments.out is None:
         arguments.out = ROOT / "target/firmware" / PACK_DIRECTORY / f"{default_name}.fw"
     if arguments.manifest is None:
-        arguments.manifest = (
-            ROOT / "target/firmware" / PACK_DIRECTORY / f"{default_name}.json"
-            if gp107_only else ROOT / "reports/gv100-firmware-pack.json"
-        )
+        if arguments.family in GP106_MANIFESTS:
+            arguments.manifest = ROOT / GP106_MANIFESTS[arguments.family]
+        else:
+            arguments.manifest = (
+                ROOT / "target/firmware" / PACK_DIRECTORY / f"{default_name}.json"
+                if gp107_only else ROOT / "reports/gv100-firmware-pack.json"
+            )
     destinations = [arguments.out, arguments.manifest]
     if arguments.family == "all":
         destinations.extend(arguments.out.parent / f"{family}.fw"
-                            for family in (*LEGACY_FAMILY_BUNDLES, "gp107-acr", "gp107-pmu"))
+                            for family in (*LEGACY_FAMILY_BUNDLES, "gp107-acr", "gp107-pmu",
+                                           "gp106-acr", "gp106-pmu"))
         destinations.extend(arguments.out.parent / f"{family}.json"
-                            for family in ("gp107-acr", "gp107-pmu"))
+                            for family in ("gp107-acr", "gp107-pmu", "gp106-acr", "gp106-pmu"))
     elif arguments.family in LEGACY_FAMILY_BUNDLES:
         destinations = [arguments.out.parent / f"{arguments.family}.fw"]
     resolved_destinations = {path.resolve() for path in destinations}
@@ -348,6 +380,28 @@ def main(argv=None) -> int:
         )
 
 
+    def gp106_pmu_records():
+        records = gp107_bundle_records(GP107_PMU_BUNDLE, 2)
+        records.append(descriptor(GP107_PMU_RECORDS[-1][1]))
+        records += gp107_bundle_records(GP107_SEC2_BUNDLE, 3)
+        records += gp107_bundle_records(GP107_DPU_BUNDLE, 2)
+        records.append(descriptor(GP107_DPU_RECORDS[-1][1]))
+        records.extend(descriptor(offset) for _, offset, *_ in GP106_NVDEC_RECORDS)
+        return checked_gp107_records(
+            records, GP107_PMU_RECORDS + GP107_SEC2_RECORDS + GP107_DPU_RECORDS + GP106_NVDEC_RECORDS,
+        )
+
+    def gp106_acr_records():
+        records = gp107_bundle_records(GP107_HS_ACR_BUNDLE, 6)
+        records += gp107_bundle_records(GP106_SEC2_LOADER_BUNDLE, 2)
+        records += gp107_bundle_records(GP107_PMU_BUNDLE, 2)
+        records += gp107_bundle_records(GP107_SEC2_BUNDLE, 3)
+        records.append(descriptor(GP107_PMU_RECORDS[-1][1]))
+        return checked_gp107_records(
+            records, GP107_HS_ACR_RECORDS + GP106_SEC2_LOADER_RECORDS + GP107_PMU_RECORDS[:2]
+            + GP107_SEC2_RECORDS + GP107_PMU_RECORDS[2:],
+        )
+
     def build_gp107_pack(name, records, out_path, manifest_path):
         blob = pack_container(records)
         gp107_manifest = {
@@ -373,6 +427,8 @@ def main(argv=None) -> int:
             gp107_bundle_records(GP107_HS_ACR_BUNDLE, 6), GP107_HS_ACR_RECORDS,
         ),
         "gp107-pmu": gp107_pmu_records,
+        "gp106-acr": gp106_acr_records,
+        "gp106-pmu": gp106_pmu_records,
     }
     if gp107_only:
         build_gp107_pack(arguments.family, gp107_records[arguments.family](),

@@ -95,6 +95,10 @@ static bool gp107_pmu_runtime_clock_control = true;
 module_param(gp107_pmu_runtime_clock_control, bool, 0400);
 MODULE_PARM_DESC(gp107_pmu_runtime_clock_control, "Enable GP107 PMU clock control for CUDA boost");
 bool nv_rs_gp107_pmu_runtime_clock_control(void) { return gp107_pmu_runtime_clock_control; }
+static bool gp106_pmu = false;
+module_param(gp106_pmu, bool, 0400);
+MODULE_PARM_DESC(gp106_pmu, "Boot NVIDIA's signed PMU on GP106 for communication and telemetry only; never changes clocks or voltage (default: 0)");
+bool nv_rs_gp106_pmu(void) { return gp106_pmu; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");

@@ -98,6 +98,7 @@ pub mod gp107_voltage;
 pub mod gp107_wpr;
 pub mod gp10x_gr_buffers;
 pub mod gp10x_gr_parity;
+pub mod gp10x_pmu_admission;
 pub mod gp10x_vpr_scrub;
 pub mod gr_fecs_start;
 pub mod gr_golden;
