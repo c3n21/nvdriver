@@ -75,7 +75,10 @@ struct nv_rs_rmapi_gpu {
     u32 boot0;
     u32 pcie_lnkcap;
     u32 upstream_pcie_lnkcap;
-    u8 passthru;
+    u8 cpuid_hv_sigs[16][12];
+    u32 hv_leaf3_ebx;
+    u32 hv_leaf4_eax;
+    u8 cpuid_hv_valid;
 };
 struct nv_rs_rmapi_write { u64 address; const u8 *data; size_t length; u8 inline_data[64]; bool use_inline; };
 extern size_t nv_rs_rmapi_state_size(void);
@@ -4387,28 +4390,55 @@ int nv_rs_rmapi_node_gpu_add(struct pci_dev *pdev, u32 boot0)
 {
     u32 pcie_lnkcap = 0, upstream_pcie_lnkcap = 0;
     struct pci_dev *upstream = pci_upstream_bridge(pdev);
-    u8 passthru = 0;
     struct nv_rs_rmapi_gpu gpu;
     struct nv_rs_rmapi_gpu_node *node;
     int minor, result;
     pcie_capability_read_dword(pdev, PCI_EXP_LNKCAP, &pcie_lnkcap);
     if (upstream)
         pcie_capability_read_dword(upstream, PCI_EXP_LNKCAP, &upstream_pcie_lnkcap);
+    memset(&gpu, 0, sizeof(gpu));
+    gpu.domain = pci_domain_nr(pdev->bus);
+    gpu.bus = pdev->bus->number;
+    gpu.slot = PCI_SLOT(pdev->devfn);
+    gpu.function = PCI_FUNC(pdev->devfn);
+    gpu.vendor = pdev->vendor;
+    gpu.device = pdev->device;
+    gpu.irq = pdev->irq;
+    gpu.bar0 = pci_resource_start(pdev, 0);
+    gpu.bar0_size = pci_resource_len(pdev, 0);
+    gpu.bar1 = pci_resource_start(pdev, 1);
+    gpu.bar1_size = pci_resource_len(pdev, 1);
+    gpu.bar2 = pci_resource_start(pdev, 3);
+    gpu.bar2_size = pci_resource_len(pdev, 3);
+    gpu.subsystem_vendor = pdev->subsystem_vendor;
+    gpu.subsystem = pdev->subsystem_device;
+    gpu.revision = pdev->revision;
+    gpu.boot0 = boot0;
+    gpu.pcie_lnkcap = pcie_lnkcap;
+    gpu.upstream_pcie_lnkcap = upstream_pcie_lnkcap;
 #ifdef CONFIG_X86
-    passthru = boot_cpu_has(X86_FEATURE_HYPERVISOR) ? 1u : 0u;
+    {
+        u32 i;
+        bool has_ms_hv = false;
+        gpu.cpuid_hv_valid = 1u;
+        for (i = 0; i < 16u; i++) {
+            u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
+            cpuid(0x40000000u + (i << 8), &eax, &ebx, &ecx, &edx);
+            memcpy(&gpu.cpuid_hv_sigs[i][0], &ebx, 4);
+            memcpy(&gpu.cpuid_hv_sigs[i][4], &ecx, 4);
+            memcpy(&gpu.cpuid_hv_sigs[i][8], &edx, 4);
+            if (memcmp(gpu.cpuid_hv_sigs[i], "Microsoft Hv", 12) == 0)
+                has_ms_hv = true;
+        }
+        if (has_ms_hv) {
+            u32 eax = 0, ebx = 0, ecx = 0, edx = 0;
+            cpuid(0x40000003u, &eax, &ebx, &ecx, &edx);
+            gpu.hv_leaf3_ebx = ebx;
+            cpuid(0x40000004u, &eax, &ebx, &ecx, &edx);
+            gpu.hv_leaf4_eax = eax;
+        }
+    }
 #endif
-    gpu = (struct nv_rs_rmapi_gpu){
-        .domain = pci_domain_nr(pdev->bus), .bus = pdev->bus->number,
-        .slot = PCI_SLOT(pdev->devfn), .function = PCI_FUNC(pdev->devfn),
-        .vendor = pdev->vendor, .device = pdev->device, .irq = pdev->irq,
-        .bar0 = pci_resource_start(pdev, 0), .bar0_size = pci_resource_len(pdev, 0),
-        .bar1 = pci_resource_start(pdev, 1), .bar1_size = pci_resource_len(pdev, 1),
-        .bar2 = pci_resource_start(pdev, 3), .bar2_size = pci_resource_len(pdev, 3),
-        .subsystem_vendor = pdev->subsystem_vendor, .subsystem = pdev->subsystem_device,
-        .revision = pdev->revision, .boot0 = boot0,
-        .pcie_lnkcap = pcie_lnkcap, .upstream_pcie_lnkcap = upstream_pcie_lnkcap,
-        .passthru = passthru,
-    };
     if (!nv_rs_rmapi_state)
         return -ENODEV;
     mutex_lock(&nv_rs_rmapi_lock);

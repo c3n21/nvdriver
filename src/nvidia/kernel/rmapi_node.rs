@@ -2828,8 +2828,14 @@ pub struct RmapiGpu {
     pub pcie_lnkcap: u32,
     /// Upstream bridge PCIe Link Capabilities (`PCI_EXP_LNKCAP`, 0 if unavailable).
     pub upstream_pcie_lnkcap: u32,
-    /// Non-zero when running under a hypervisor (`X86_FEATURE_HYPERVISOR`).
-    pub passthru: u8,
+    /// CPUID `0x40000000..0x40000f00` (step `0x100`) 12-byte `(ebx, ecx, edx)` signatures.
+    pub cpuid_hv_sigs: [[u8; 12]; 16],
+    /// CPUID `0x40000003` EBX (Hyper-V feature flags).
+    pub hv_leaf3_ebx: u32,
+    /// CPUID `0x40000004` EAX (Hyper-V enlightenments).
+    pub hv_leaf4_eax: u32,
+    /// Non-zero when CPUID hypervisor leaf scan was performed (`CONFIG_X86`).
+    pub cpuid_hv_valid: u8,
 }
 
 /// One buffer the C side writes to user memory after `nv_rs_rmapi_execute`.
@@ -2942,7 +2948,17 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_add(node: *mut Node, gpu: *const RmapiG
                 facts.pcie_lnkcap = (gpu.pcie_lnkcap != 0).then_some(gpu.pcie_lnkcap);
                 facts.upstream_pcie_lnkcap =
                     (gpu.upstream_pcie_lnkcap != 0).then_some(gpu.upstream_pcie_lnkcap);
-                facts.props.passthru = gpu.passthru != 0;
+                facts.props.passthru = if gpu.cpuid_hv_valid != 0 {
+                    nv_rs_core::rmapi::gpu::detect_passthru_from_cpuid(
+                        &gpu.cpuid_hv_sigs,
+                        gpu.hv_leaf3_ebx,
+                        gpu.hv_leaf4_eax,
+                        false,
+                        facts.props.is_virtual,
+                    )
+                } else {
+                    false
+                };
                 facts
             }),
             opens: 0,

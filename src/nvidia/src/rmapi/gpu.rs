@@ -3139,6 +3139,51 @@ fn clear(params: &mut [u8]) {
     }
 }
 
+/// 580.178.04 `OBJHYPERVISOR` table (`.bss+0x727c..`, populated by `_nv036613rm` `0xc70e0`):
+/// 4 hypervisor signatures scanned across CPUID `0x40000000..0x40000f00` (step `0x100`) in
+/// `_nv036615rm` (`0xc7300`), keeping the highest matching leaf, then checking `_nv031028rm`
+/// (`0x5da89e..0x5db3eb`) conditions before setting `GPU+0x4de6` (`passthru`).
+#[inline(never)]
+pub fn detect_passthru_from_cpuid(
+    sigs: &[[u8; 12]; 16],
+    hv_leaf3_ebx: u32,
+    hv_leaf4_eax: u32,
+    is_vgx_hyper: bool,
+    is_virtual: bool,
+) -> bool {
+    const TABLE: [&[u8; 12]; 4] = [
+        b"XenVMMXenVMM",   // _nv061396rm (.rodata+0x4c421c4) -> _nv013227rm (0xc74f0)
+        b"VMwareVMware",   // _nv060648rm (.rodata+0x4c421f0) -> _nv013224rm (0xc7630)
+        b"Microsoft Hv",   // _nv036611rm (.rodata+0x4c421dc) -> _nv012298rm (0xc7530)
+        b"KVMKVMKVM\0\0\0", // _nv042391rm (.rodata+0xeff)       -> 0xc7510
+    ];
+    if is_vgx_hyper || is_virtual {
+        return false;
+    }
+    let mut matched: Option<usize> = None;
+    let mut leaf_idx = 0usize;
+    while leaf_idx < sigs.len() {
+        let sig = &sigs[leaf_idx];
+        let mut entry = 0usize;
+        while entry < TABLE.len() {
+            if sig == TABLE[entry] {
+                matched = Some(entry);
+            }
+            entry += 1;
+        }
+        leaf_idx += 1;
+    }
+    match matched {
+        Some(0 | 1 | 3) => true,
+        Some(2) => {
+            (hv_leaf3_ebx & 0x1001) == 1
+                || (hv_leaf3_ebx & 0x1000) == 0
+                || (hv_leaf4_eax & 0x1000) != 0
+        }
+        _ => false,
+    }
+}
+
 /// 0x800289 `NV0080_CTRL_CMD_GPU_GET_VIRTUALIZATION_MODE` (8 bytes): mode word and the GRID
 /// byte; the three bytes after it are not written. Modes 3 and 4 need a vGPU hypervisor
 /// host, which Linux bare metal is not (`os_is_vgx_hyper` is false).

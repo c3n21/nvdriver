@@ -9178,17 +9178,55 @@ fn gp106_m2j_live_controls() {
     assert_eq!(cpu3, 5_000_000 + 5 * 40 + 20);
     assert_eq!(gpu3, 0x10_0000_0000 + 5 * 1000);
 
-    // 3. 0x00800289 GPU_GET_VIRTUALIZATION_MODE (8 bytes): 0 on bare metal, 1 under passthru.
+    // 3. 0x00800289 GPU_GET_VIRTUALIZATION_MODE (8 bytes): exact 580 CPUID hypervisor
+    // signature scan (`_nv036615rm` + `_nv031028rm`).
     let sys = SystemProps::new();
     let mut gprops = GpuProps::new();
     let mut vmode = [0xffu8; 8];
+
+    // Bare metal (all-zero CPUID 0x40000000..0x40000f00) -> passthru=false -> mode 0.
+    let bare_sigs = [[0u8; 12]; 16];
+    gprops.passthru = detect_passthru_from_cpuid(&bare_sigs, 0, 0, false, false);
+    assert!(!gprops.passthru);
     assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
     assert_eq!(get(&vmode, 0), 0);
     assert_eq!(vmode[4], 0);
 
-    gprops.passthru = true;
+    // Unknown hypervisor signature -> passthru=false -> mode 0.
+    let mut unknown_sigs = [[0u8; 12]; 16];
+    unknown_sigs[0] = *b"UnknownHV\0\0\0";
+    gprops.passthru = detect_passthru_from_cpuid(&unknown_sigs, 0, 0, false, false);
+    assert!(!gprops.passthru);
+    assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
+    assert_eq!(get(&vmode, 0), 0);
+
+    // KVM signature at 0x40000000 -> passthru=true -> mode 1 (PASSTHRU).
+    let mut kvm_sigs = [[0u8; 12]; 16];
+    kvm_sigs[0] = *b"KVMKVMKVM\0\0\0";
+    gprops.passthru = detect_passthru_from_cpuid(&kvm_sigs, 0, 0, false, false);
+    assert!(gprops.passthru);
     assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
     assert_eq!(get(&vmode, 0), 1);
+
+    // Highest matching leaf wins (`_nv036615rm` 0xc73bf): Hyper-V (non-passthru) at
+    // 0x40000000 + KVM at 0x40000100 -> KVM wins (true); reversed -> Hyper-V wins (false).
+    let mut hv_then_kvm = [[0u8; 12]; 16];
+    hv_then_kvm[0] = *b"Microsoft Hv";
+    hv_then_kvm[1] = *b"KVMKVMKVM\0\0\0";
+    assert!(detect_passthru_from_cpuid(&hv_then_kvm, 0x1000, 0, false, false));
+    let mut kvm_then_hv = [[0u8; 12]; 16];
+    kvm_then_hv[0] = *b"KVMKVMKVM\0\0\0";
+    kvm_then_hv[1] = *b"Microsoft Hv";
+    assert!(!detect_passthru_from_cpuid(&kvm_then_hv, 0x1000, 0, false, false));
+
+    // Xen, VMware, and is_vgx_hyper gate.
+    let mut xen_sigs = [[0u8; 12]; 16];
+    xen_sigs[0] = *b"XenVMMXenVMM";
+    assert!(detect_passthru_from_cpuid(&xen_sigs, 0, 0, false, false));
+    assert!(!detect_passthru_from_cpuid(&xen_sigs, 0, 0, true, false));
+    let mut vmw_sigs = [[0u8; 12]; 16];
+    vmw_sigs[0] = *b"VMwareVMware";
+    assert!(detect_passthru_from_cpuid(&vmw_sigs, 0, 0, false, false));
 
     gprops.is_virtual = true;
     assert_eq!(virtualization_mode(&sys, &gprops, &mut vmode), status::OK);
