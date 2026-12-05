@@ -351,13 +351,16 @@ pub mod ctrl {
     pub const NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_COUNTER: u32 = 0x0073_0104;
     pub const NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_ENABLE: u32 = 0x0073_0105;
     pub const NV0073_CTRL_CMD_SYSTEM_GET_VBLANK_ACTIVE: u32 = 0x0073_0106;
-    pub const NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE: u32 = 0x0073_0109;
-    pub const NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED: u32 = 0x0073_0116;
+    pub const NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED: u32 = 0x0073_0107;
+    pub const NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE: u32 = 0x0073_0108;
+    // Preserve the existing synthetic response at the separate 0116 command.
+    pub(super) const NV0073_CTRL_CMD_0116: u32 = 0x0073_0116;
     pub const NV0073_CTRL_CMD_SYSTEM_GET_INTERNAL_DISPLAYS: u32 = 0x0073_0129;
     pub const NV0073_CTRL_CMD_SPECIFIC_GET_TYPE: u32 = 0x0073_0240;
     pub const NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2: u32 = 0x0073_0245;
     pub const NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA: u32 = 0x0073_0250;
     pub const NV0073_CTRL_CMD_SPECIFIC_SET_HDMI_ENABLE: u32 = 0x0073_0273;
+    pub const NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK: u32 = 0x0073_0287;
     pub const NV0073_CTRL_CMD_SPECIFIC_SET_OD_PACKET: u32 = 0x0073_0288;
     pub const NV0073_CTRL_CMD_SPECIFIC_SET_OD_PACKET_CTRL: u32 = 0x0073_02a9;
     pub const NV0073_CTRL_CMD_SYSTEM_GET_HOTPLUG_UNPLUG_STATE: u32 = 0x0073_0401;
@@ -473,13 +476,14 @@ pub struct Nv0073GetScanlineParams {
     pub rg_vblank: u32,
 }
 
-/// `NV0073_CTRL_SYSTEM_GET_SUPPORTED_PARAMS` (`0x00730116`, 12 bytes, `_nv025640rm`).
+/// `NV0073_CTRL_SYSTEM_GET_SUPPORTED_PARAMS` (`0x00730107`, 12 bytes, `_nv025654rm`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Nv0073GetSupportedParams {
     pub sub_device_instance: u32,
     pub display_mask: u32,
-    pub display_mask_ddc: u32,
+    /// Subset of `display_mask` with an initialized display object of RM type <= 0xe.
+    pub low_type_display_mask: u32,
 }
 
 /// `NV0073_CTRL_SPECIFIC_GET_TYPE_PARAMS` (`0x00730240`, 12 bytes, `_nv025511rm`).
@@ -1905,8 +1909,8 @@ impl DisplayEngineState {
                     Err(e) => Some(e),
                 }
             }
-            ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED => {
-                if params.len() < core::mem::size_of::<Nv0073GetSupportedParams>() {
+            ctrl::NV0073_CTRL_CMD_0116 => {
+                if params.len() < 12 {
                     return Some(NV_ERR_INVALID_ARGUMENT);
                 }
                 wr_u32(params, 4, self.connected_display_mask);
