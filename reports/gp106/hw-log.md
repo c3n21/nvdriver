@@ -104,3 +104,11 @@ Each entry is written before the run and completed after it.
   Tables found (offline parse): P-state 0x2a955, thermal device 0x2dab5, VFE/CVB 0x2c145, base clock 0x2aa43,
   thermal channel 0x2dac5, voltage rail/device/policy 0x4e25/0x4d61/0x4e35, clock C-token tables.
   Temperature: thermal channel -> provider 0 -> 0x20460, TSENSE ready (bits 30:29=1); nvidia-smi 43 C = stock 43 C.
+
+## 2026-12-05T14:28:33+01:00 — RM controls after T-M2C (9d1bc019)
+- Purpose: check class list 0x00800292, ECC status 0x2080012f, 0x2080014b against stock; regression check (CUDA).
+- **Outcome [HW-own] (20261205-142841-rust-m2c):** clean (taint unchanged, host_after=ok), CUDA verified. 0x00800292 class list and
+  0x2080012f ECC status now equal stock. 0x2080014b still differs: stock 0x57 (object not found) for "EEN" and "PBL", nvdriver
+  OK. CUDA allocation order now matches stock except one extra 0x503c alloc, which shifts later handles (so the
+  0x906f0101 rows in payload-after-m2c.txt are handle-pairing artefacts). cuda_basic step divergences 21 -> 14: extra 0x503c
+  (+0x503c0102/0104/0105), 8x extra 0x20801702, 0x2080200a stock 0 vs ours 0x56.

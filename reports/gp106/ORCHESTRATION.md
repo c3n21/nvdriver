@@ -11,9 +11,9 @@ Update this file at every checkpoint.
 
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
-| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M2C; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
-| pi (ChatGPT Plus) | `pi` | BUSY (T-M5B3 follow-up; model openai-codex/gpt-6.2-sol) | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
-| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 ~13:30: 5 h window 31 % used (resets 17:29 Europe/Rome), weekly 50 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
+| Antigravity (Hydrogen) | `antigravity` | BUSY (T-M6B2; model gemini-4-hydrogen) | CLI at /etc/profiles/per-user/zhifan/bin/antigravity. Quota is not exposed by `orca account list` |
+| pi (ChatGPT Plus) | `pi` | RATE_LIMITED since 2026-12-05 14:27 (ChatGPT Plus usage limit, "try again in ~244 min" → retry after ~18:31). T-M5B3 paused mid-work: uncommitted tools/gp106/pmgr_rich_status_oracle.py change and reports/gp106/m5b3-power-rea.md draft in its worktree | CLI at /etc/profiles/per-user/zhifan/bin/pi. Quota is not exposed |
+| Claude (orchestrator) | — | AVAILABLE | 2026-12-05 14:30: 5 h window 56 % used (resets 17:29 Europe/Rome), weekly 54 % (resets Mon 23:59). In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
 
@@ -33,6 +33,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | 12-05 | M5 VBIOS PROM + temperature | Claude subagent | REA + impl | done (1 rate-limit resume) | medium; image limit of 4 was too small on hardware; orchestrator rewrote it as a streamed walk |
 | 12-05 | T-M5B2 PMGR constructors + rich status | pi | REA | stopped at the gate again; reproduced stock a612 masks and a613 channel records under Unicorn (e872270e) | low |
 | 12-05 | T-M5B board power REA (+ Unicorn oracle) | pi | REA | stopped correctly at the REA gate (no guessed PMU commands); evidence merged (d58c328b) | low; oracle reproduced locally; the reasoning (stock reply rules out the compact serializer) is sound |
+| 12-05 | T-M2C class list / ECC / 0x2080014b | antigravity (no-long-commands) + orchestrator validation | REA + impl | merged (9d1bc019); class list + ECC equal stock on hardware; 0x2080014b still differs | high: grew the control dispatcher frame to 1112 B (gate fail), 3 tests with a broken setup, 2 clippy items. All fixed by the orchestrator |
 | 12-05 | T-M6B1 GP106 clock/perf parsers | antigravity | REA + impl | parsers correct (board-image test passed); stopped twice mid-validation; worker stopped, finished in-house | medium: 5 broken unit tests (BIT at offset 0), 1 wrong expected status, 1 clippy item fixed by the orchestrator |
 | 12-05 | T-M6A GP106 perf/clock REA (report + Unicorn HAL diff) | antigravity | REA analysis | done in 1 pass, merged (cdbca13b) | low; two key addresses/layouts spot-checked against the disassembly (_nv050280rm/_nv050319rm addresses, VOLT_SET_VOLTAGE cmd 5 size 0xd8), both correct |
 
@@ -43,6 +44,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 ## Routing lessons
 
 - antigravity: strong at REA analysis and producing a large code change in one pass. It twice ended its turn while a long-running build or test was still running (T-M6B1), and it never ran its own new unit tests, so 5 of them were broken: hand-built BIT headers at offset 0, which is the not-found sentinel. For tasks that end in long validation, either tell it to finish validation in the foreground before reporting, or plan to validate in-house.
+- antigravity, no-long-commands mode (writes code/tests/report, orchestrator runs every build): works, but its code is not compiled when it reports, so expect gate/test fixes (T-M2C needed 4).
 - pi: careful REA. It stops at the evidence gate instead of guessing (T-M5B).
 
 ## Active tasks
@@ -52,11 +54,12 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 | T-M5B3 | Board power, parity route: REA of stock's complete PMGR load (all groups incl. policies with board VBIOS limits, exact wire order), full a613 header, fail-safe PMU event handling; implement behind gp106_pmu_power | pi | follow-up of ctx_348e1801bb50, worktree ~/orca/workspaces/nvdriver/gp106-m5b-power | sent 2026-12-05 |
 
 
-| T-M2C | Class list 0x00800292, ECC status 0x2080012f, 0x2080014b status as 580 answers them (RM-side only) | antigravity | worktree ~/orca/workspaces/nvdriver/gp106-m2c-controls (from gp106/dev 313c8901) | dispatched 2026-12-05 |
+| T-M6B2 | M6-core: core clocks to the stock P0 point via the PMU as 580 does (VOLT/CLK/VFE uploads, voltage pre-raise, core clock programming, VBIOS thermal guard), opt-in gp106_boost, MCLK stays at P8 | antigravity (no-long-commands mode; orchestrator validates) | new worktree gp106-m6b2-boost from gp106/dev | dispatched 2026-12-05 |
 
 ## Next actionable steps (after the active tasks)
 
 1. Review T-M5B, merge, and run it on hardware (`gp106_pmu=1`) against stock's 0x2080a613 reply and ~11.8 W idle.
 2. T-M6B2 (next, after T-M5B2 releases the PMU files): wire the M6-core slice from m6a-clock-rea.md §7 (VOLT/CLK/VFE/THERM upload, a core-only P0 NAFLL point, VBIOS thermal guard; MCLK stays at P8), opt-in `gp106_boost`, offline first.
-3. M2 leftovers: 0x2080012f / 0x2080014b statuses, class list 0x800292, the heap-layout redesign.
+3. M2 leftovers (T-M2D): extra 0x503c alloc + its controls, 8x extra 0x20801702, 0x2080200a (stock OK vs ours 0x56), 0x2080014b (stock 0x57 for EEN/PBL); the heap-layout redesign.
+5. When pi is available again (~18:31): send it 'continue T-M5B3' (rebase on gp106/dev first).
 4. Long-run stability tests (repeated load/unload, which needs the rmmod refcount fix from #491/#513).
