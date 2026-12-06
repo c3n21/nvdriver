@@ -70,8 +70,10 @@ def summarize(root):
     for path, ok in outputs:
         content = lines(path)
         sample = ok and path.name.endswith("-baseline.txt") and "result ok" in content
+        # lspci and nvidia-smi -q are descriptive dumps ("Advanced Error Reporting", "ECC Errors" headings), not events.
+        scan_errors = not (path.name.startswith("lspci") or "smi_q" in path.name)
         for line in content:
-            if ERROR.search(line):
+            if scan_errors and ERROR.search(line):
                 errors.append({"file": path.name, "line": line})
             if sample:
                 if match := METRIC.fullmatch(line):

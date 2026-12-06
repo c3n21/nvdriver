@@ -209,3 +209,8 @@ Each entry is written before the run and completed after it.
 - gp106/dev 4c119a30 (stress harness merged 4c119a30). LAB_STRESS="cycles=2 minutes=3 processes=2",
   modparams gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1. Pre-checks: taint 14336, no D-state tasks. Purpose: validate the
   harness and the refactored rust load/bind functions before a long soak.
+- Result m10-smoke: vm_exit=0, taint 14336 before/after, host_after=ok, both functions on vfio-pci. 2/2 load-use-unload
+  cycles pass, 12 soak runs + 2 parallel processes pass, final unbind + rmmod rc 0. fp32 median 3731.7 GFLOPS
+  (3722.2-3741.9); lower minimums (h2d 1.5, d2d 7.9 GB/s) are the 2-process parallel step sharing the GPU. The
+  summarizer flagged lspci/nvidia-smi -q headings as errors: fixed (descriptive dumps are no longer scanned).
+  Harness validated; the long soak (LAB_STRESS="cycles=10 minutes=30 processes=2") can follow.

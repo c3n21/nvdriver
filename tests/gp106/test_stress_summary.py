@@ -57,5 +57,11 @@ class StressSummaryTests(unittest.TestCase):
         self.assertEqual(self.summary()["first_failure"], {"step": "guest", "rc": 124})
 
 
+    def test_descriptive_dumps_are_not_errors(self):
+        self.write("lab.log", "LAB step cycle-1-smi_q rc=0\nLAB done\n")
+        self.write("lspci.txt", "\tCapabilities: [420 v2] Advanced Error Reporting\n")
+        self.write("cycle-1-smi_q.txt", "    ECC Errors\n")
+        self.assertEqual(self.summary()["error_lines"], [])
+
 if __name__ == "__main__":
     unittest.main()
