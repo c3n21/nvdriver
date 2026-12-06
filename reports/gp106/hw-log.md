@@ -183,3 +183,9 @@ Each entry is written before the run and completed after it.
 - Trace arm fixed: nvidia_drm/nvidia_modeset blacklisted for auto-load, `-vga none`. Same pre-checks as above.
 - Result (20261206-010556): all steps rc=0, 2,561,361 lines, no overrun or dropped events. Stock drives the DP
   monitor on card0-DP-2 at 3440x1440; fbcon on nvidia-drmdrmfb. Host after: see host.txt in the results directory.
+
+## 2026-12-06 — regression run of gp106/dev a2b7430d (rust arm), label regress-0806
+- Contents since the last hardware run: T-M2I/M2J live controls, T-M2L2 short-name lookup (gp106_pmu keys), T-M9B/M9C/M9D
+  display topology + NV0073 routing (gp106_vbios_prom=1), T-M9E Pascal dp_aux layout, rom_dcb fixed-size reads.
+- Modparams: gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1. Pre-checks: taint 14336 (unchanged), no
+  D-state tasks, both functions on vfio-pci. Kernel gate passed on this tree (largest stack 1016).
