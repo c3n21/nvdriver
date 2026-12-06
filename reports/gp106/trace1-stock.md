@@ -71,6 +71,26 @@ This script is an output of RM's script builder for this board (VBIOS memory clo
 m7a-mclk-rea.md). It is **not** to be replayed as captured bytes: it is the bit-exact oracle for implementing the
 builder from the REA (T-M7B), and each opcode's meaning must still be confirmed against the 580 builder functions.
 
+## Checklist values for other reports [T]
+
+Register reads by stock (capture 1 unless noted). Stable across all four inits unless noted.
+
+| Register | Value(s) | For |
+|---|---|---|
+| `0x100ce0` (FB size/config) | `0x307` (decodes to 0x30 << 27 = 6 GiB) | m2g heap placement (the oracle used synthetic `0x6a`) |
+| `0x12006c` (LTC count word) | `0x6` | m2g (as fixtured) |
+| `0x17e3f4` (comptag geometry) | `0x221b000c` | m2g (synthetic was `0x401c0002`) |
+| `0x2a78` (fault buffer entries) | `0x1200` | m2g (synthetic was `0x1000`) |
+| `0x9a0590` (RAM type producer) | `0x3000204` | m2g DRAM-extra branch, m7a |
+| `0x9a0200` | `0x28f9800` (24 reads), `0x28f1000` (5) | m7a (MRS-related; values before/after the switch) |
+| `0x9a0204` | `0x266a000` | m2g/m7a |
+| `0x100cd0` (VPR, indexed) | `0x2a`, `0x1ffff000`, `0x1` | m2g protected ranges |
+| `0x100cd4` (WPR, indexed) | `0x80000c1`, `0x80000c0`, `0x17f2003` | m2g protected ranges (selector sequence to be decoded) |
+| `0x610018` (NV_PDISP_FE_IP_VER, capture 2) | `0x02080000` | m9a: confirms DispIpHal index 7 (was [I]) |
+| `0x21c04` (display fuse, capture 2) | `0x0` | m9a: display present |
+
+Capture 2's guest has BAR0 at 0x80000000 (no emulated VGA), capture 1's at 0x81000000.
+
 ## Reproduce
 
 ```sh
