@@ -3,6 +3,7 @@ Task T-M5F: REA the two protocol questions behind the GP106 power-telemetry fail
 > Read reports/gp106/ROADMAP-STATUS.md, m5c-power-telemetry.md, m5d-power-failsafe.md and m5e-pmgr-upload.md first.
 
 ## Facts [HW]/[T]
+- **New [HW] (hw-log m5g-power-only):** after the class 0x26 post the PMU falcon CPUCTL (0x10a100) reads 0x11 then 0x50 (bit 4 HALTED), while it read 0x40 during the healthy 0x2a exchange: the firmware most likely HALTS on the 0x26 SET. Raw notes: ~/nvdriver-ref/lab-results/*-rust-m5g-power-only/m5g-notes.txt (decoder in m5e-pmgr-upload.md). Read the falcon exception/mailbox state 580 reads after a halt, if any, to confirm.
 - On hardware our first PMGR upload (class 0x2a) succeeds; the class 0x26 head write succeeds, then wait/IRQ processing
   fails before reply retirement (-5). Cleanup fails independently: the PMU IRQMASK stays 0x3871 after reset/mask although
   idle reads zero, so no plain-PMU retry is allowed and the runtime stays down (m5e).
