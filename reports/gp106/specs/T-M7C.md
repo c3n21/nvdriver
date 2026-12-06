@@ -1,5 +1,7 @@
 Task T-M7C: port the memory-clock execution framework from upstream #554 for GP106, without its trace-derived data.
 
+> Before anything else, read reports/gp106/ROADMAP-STATUS.md (current status) and reports/gp106/upstream-reuse-matrix.md.
+
 ## Facts
 - reports/gp106/upstream-reuse-matrix.md, upstream-audit/audit-power.md §2-3, m7b-mclk-builder.md, trace1-stock.md (§SEQ).
 - #554 (refs/upstream-pr/554, head abae3075; novel commit c6895dec plus its review fixes) runs GP104 GDDR5 P8<->P0 through the signed PMU's SEQ unit, warm and cold boot. Its scripts and tables are hard-coded from mmiotraces of stock 580.196.07: never import them (AGENTS.md). Keep its execution model and its fail-closed review rules: no replay from an intermediate state, clean memory training required before restoring core clock/voltage, PRI-error words never count as clean training.
