@@ -73,9 +73,9 @@ static NVOS61_VBLANK_INFLIGHT: [AtomicU32; MAX_NVOS61_VBLANK_CBS] =
     [const { AtomicU32::new(0) }; MAX_NVOS61_VBLANK_CBS];
 
 #[inline(always)]
-fn arch_family_from_boot0(boot0: u32) -> nv_rs_core::gpu::chip_arch::ArchFamily {
+fn arch_family_from_boot0_arch(boot0_arch: u32) -> nv_rs_core::gpu::chip_arch::ArchFamily {
     use nv_rs_core::gpu::chip_arch::ArchFamily;
-    match (boot0 >> 20) & 0x1ff {
+    match boot0_arch {
         0x110..=0x11f => ArchFamily::Maxwell1,
         0x120..=0x12f => ArchFamily::Maxwell2,
         0x130..=0x13f => ArchFamily::Pascal,
@@ -112,14 +112,14 @@ static mut MODESET_VERSION_CSTR: [u8; 64] = [0; 64];
 /// # Safety
 /// Must be called while `nv_rs_rm_api_lock` is already held (identical to `register_live_gpu`).
 #[inline(never)]
-pub(crate) unsafe fn configure_live_display(boot0: u32, opt_display_fuse: u32) {
+pub(crate) unsafe fn configure_live_display(gpu_id: u32, boot0_arch: u32, opt_display_fuse: u32) {
     unsafe {
         if (opt_display_fuse & 1) != 0 {
             return;
         }
-        let family = arch_family_from_boot0(boot0);
+        let family = arch_family_from_boot0_arch(boot0_arch);
         // Standard 4-head NVDisplay configuration (Titan V / Quadro GV100 / Turing-Blackwell desktop).
-        disp_mut().configure_display(family, 4, 0xff, 0x0f, &[]);
+        disp_mut().configure_display_for_gpu(gpu_id, family, 4, 0xff, 0x0f, &[]);
     }
 }
 
@@ -661,7 +661,12 @@ pub unsafe extern "C" fn nv_rs_modeset_close_gpu(gpu_id: u32, _sp: *mut core::ff
 /// Handles `NV0073` (`DispCommon`) RM control commands directly when invoked via
 /// `nv_rs_modeset_op` (`RM_CONTROL` = `0x36`), returning `Some(status)` if handled.
 #[inline(never)]
-unsafe fn try_handle_disp_ctrl(cmd: u32, params_ptr: *mut u8, params_size: u32) -> Option<u32> {
+unsafe fn try_handle_disp_ctrl(
+    h_object: u32,
+    cmd: u32,
+    params_ptr: *mut u8,
+    params_size: u32,
+) -> Option<u32> {
     unsafe {
         if (cmd >> 16) != 0x0073 {
             return None;
@@ -670,6 +675,14 @@ unsafe fn try_handle_disp_ctrl(cmd: u32, params_ptr: *mut u8, params_size: u32) 
             return Some(nv_rs_core::gpu::display::display_channels::NV_ERR_INVALID_ARGUMENT);
         }
         let buf = slice::from_raw_parts_mut(params_ptr, params_size as usize);
+        let gpu_id = disp_mut().object_gpu_id(h_object);
+        #[cfg(not(nv_rs_edu_guest))]
+        if crate::gp106_vbios::prom_enabled() {
+            return crate::gp106_vbios::with_evo_topology(|store| {
+                disp_mut().handle_nv0073_ctrl_with_evo(gpu_id, cmd, buf, irqs_mut(), Some(store))
+            });
+        }
+        let _ = gpu_id;
         disp_mut().handle_nv0073_ctrl(cmd, buf, irqs_mut())
     }
 }
@@ -682,6 +695,8 @@ unsafe fn try_handle_disp_alloc(nvos21: *mut u8) -> Option<u32> {
         // NVOS21_PARAMETERS at ops_cmd + 8:
         // +0x00 hRoot, +0x04 hObjectParent, +0x08 hObjectNew, +0x0c hClass,
         // +0x10 pAllocParms (u64), +0x18 status (u32)
+        let h_root = *(nvos21.add(0x00) as *const u32);
+        let h_object_parent = *(nvos21.add(0x04) as *const u32);
         let h_object_new = *(nvos21.add(0x08) as *const u32);
         let h_class = *(nvos21.add(0x0c) as *const u32);
         if !DisplayProfile::is_display_rm_class(h_class) {
@@ -694,7 +709,16 @@ unsafe fn try_handle_disp_alloc(nvos21: *mut u8) -> Option<u32> {
             ptr::read_unaligned(alloc_parms)
         };
         let status = match disp_mut().alloc_object(h_object_new, h_class, instance, 0) {
-            Ok(_) => NV_OK,
+            Ok(_) => {
+                let gpu_id_opt = {
+                    let _node_guard = RmapiNodeLockGuard::acquire();
+                    crate::rmapi_node::query_object_gpu_id(h_root, h_object_parent)
+                };
+                if let Some(gpu_id) = gpu_id_opt {
+                    disp_mut().set_object_gpu_id(h_object_new, gpu_id);
+                }
+                NV_OK
+            }
             Err(e) => e,
         };
         Some(status)
@@ -845,10 +869,11 @@ pub unsafe extern "C" fn nv_rs_modeset_op(
                     // +0x00 hClient, +0x04 hObject, +0x08 cmd, +0x0c flags,
                     // +0x10 params (u64), +0x18 paramsSize (u32), +0x1c status (u32)
                     let nvos54 = (ops_cmd as *mut u8).add(8);
+                    let h_object = *(nvos54.add(0x04) as *const u32);
                     let cmd = *(nvos54.add(0x08) as *const u32);
                     let params_ptr = *(nvos54.add(0x10) as *const u64) as *mut u8;
                     let params_size = *(nvos54.add(0x18) as *const u32);
-                    if let Some(status) = try_handle_disp_ctrl(cmd, params_ptr, params_size) {
+                    if let Some(status) = try_handle_disp_ctrl(h_object, cmd, params_ptr, params_size) {
                         *(nvos54.add(0x1c) as *mut u32) = status;
                         return;
                     }

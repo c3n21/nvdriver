@@ -9,7 +9,11 @@
 //! never used as the driver's VBIOS source and no register is written.
 use crate::gpu::GpuLease;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::ptr;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use nv_rs_core::gpu::chip_arch::ArchFamily;
+use nv_rs_core::gpu::display_outputs::PascalEvoTopologyStore;
+use nv_rs_core::gpu::rom_dcb_factory::{legacy_offset, ImageView};
 use nv_rs_core::gpu::{gp106_therm, gp106_vbios, gp107_clock_thermal::ClockThermal, rom::PromSelection};
 use nv_rs_core::gpu::RuntimeVariant;
 
@@ -184,6 +188,54 @@ impl Drop for Buffer {
     }
 }
 
+/// `NV_FUSE_STATUS_OPT_DISPLAY` (`0x21c04`, `_nv030372rm`): bit 0 == 0 means display present.
+const NV_FUSE_STATUS_OPT_DISPLAY: u32 = 0x2_1c04;
+/// `NV_PDISP_FE_IP_VER` (`0x610018`, masked `ip & 0xffff_0000` per `_nv030825rm` at `0x5d88be`).
+const NV_PDISP_FE_IP_VER: u32 = 0x61_0018;
+
+static EVO_LOCK: AtomicBool = AtomicBool::new(false);
+static mut EVO_TOPOLOGIES: PascalEvoTopologyStore = PascalEvoTopologyStore::new();
+
+struct EvoLockGuard;
+
+impl EvoLockGuard {
+    fn acquire() -> Self {
+        while EVO_LOCK
+            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+            .is_err()
+        {
+            core::hint::spin_loop();
+        }
+        Self
+    }
+}
+
+impl Drop for EvoLockGuard {
+    fn drop(&mut self) {
+        EVO_LOCK.store(false, Ordering::Release);
+    }
+}
+
+/// Returns whether `gp106_vbios_prom=1` is enabled.
+pub(crate) fn prom_enabled() -> bool {
+    unsafe { nv_rs_gp106_vbios_prom() }
+}
+
+/// Clears any published Pascal EVO display topology for `gpu_id` (rollback / detach).
+pub(crate) fn clear_evo_topology(gpu_id: u32) {
+    let _guard = EvoLockGuard::acquire();
+    unsafe {
+        (&mut *ptr::addr_of_mut!(EVO_TOPOLOGIES)).clear(gpu_id);
+    }
+}
+
+/// Runs `f` with a shared borrow of the published Pascal EVO topology store.
+pub(crate) fn with_evo_topology<R>(f: impl FnOnce(&PascalEvoTopologyStore) -> R) -> R {
+    let _guard = EvoLockGuard::acquire();
+    let store = unsafe { &*ptr::addr_of!(EVO_TOPOLOGIES) };
+    f(store)
+}
+
 /// Runs only on GP106 with `gp106_vbios_prom=1`; every failure is a note,
 /// never an error for the bring-up that follows.
 #[inline(never)]
@@ -193,6 +245,10 @@ pub(crate) fn capture(lease: &GpuLease) {
     }
     let pci = lease.pci_token();
     let result = capture_inner(lease, pci);
+    if result.is_err() {
+        let gpu_id = unsafe { nv_rs_pci_gpu_id(pci) };
+        clear_evo_topology(gpu_id);
+    }
     unsafe { nv_rs_bringup_note(pci, NOTE_RESULT, result.err().unwrap_or(0) as u32) };
 }
 
@@ -207,7 +263,7 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
     }
     let buffer = Buffer(raw, capacity);
     let data = unsafe { core::slice::from_raw_parts_mut(buffer.0, buffer.1) };
-    let (acquired, tsense) = {
+    let (acquired, tsense, disp_fuse, disp_ip_ver) = {
         let mut guard = unsafe { lease.lock_register_io()? };
         // GPU+0xcec: PCI device/vendor from the BAR0 config mirror (_nv030601rm).
         let packed_pci = guard.read(0x8_8000)?;
@@ -234,7 +290,18 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
         for (provider, word) in tsense.iter_mut().enumerate() {
             *word = guard.read(gp106_therm::TSENSE_BASE + 4 * provider as u32)?;
         }
-        (acquired, tsense)
+        let disp_fuse = guard.read(NV_FUSE_STATUS_OPT_DISPLAY)?;
+        let disp_ip_ver = if (disp_fuse & 1) == 0 {
+            let raw_ip = guard.read(NV_PDISP_FE_IP_VER)?;
+            if raw_ip == u32::MAX {
+                0
+            } else {
+                raw_ip & 0xffff_0000
+            }
+        } else {
+            0
+        };
+        (acquired, tsense, disp_fuse, disp_ip_ver)
     };
     let [t0, t1, t2, _] = acquired.code_types;
     let images = u32::from_le_bytes([t0, t1, t2, acquired.images]);
@@ -269,6 +336,24 @@ fn capture_inner(lease: &GpuLease, pci: *mut c_void) -> Result<(), i32> {
         {
             record_clocks(gpu_id, vc);
         }
+        if (disp_fuse & 1) == 0 && (disp_ip_ver & 0xffff_0000) == 0x0208_0000 {
+            if let Ok(dcb_offset) =
+                legacy_offset(ImageView::Bytes(image), ImageView::MissingObject)
+            {
+                let _guard = EvoLockGuard::acquire();
+                let store = unsafe { &mut *ptr::addr_of_mut!(EVO_TOPOLOGIES) };
+                let _ = store.publish_in_place(gpu_id, disp_ip_ver, |board, topo| {
+                    board.enumerate_into(image, dcb_offset)?;
+                    topo.init_from_board(ArchFamily::Pascal, disp_ip_ver, board)
+                });
+            } else {
+                clear_evo_topology(gpu_id);
+            }
+        } else {
+            clear_evo_topology(gpu_id);
+        }
+    } else {
+        clear_evo_topology(gpu_id);
     }
     // The lab copy is published whatever the validation said: it is data for
     // analysis, not a VBIOS source.

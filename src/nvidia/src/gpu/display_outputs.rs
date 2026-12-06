@@ -114,6 +114,15 @@ impl BoardOutputs {
     /// - Optionally decodes the DCB connector table when present and pairs each
     ///   output's `connector_index` with its [`DcbConnectorEntry`].
     pub fn enumerate(image: &[u8], dcb_offset: u32) -> Result<Self, NvStatus> {
+        let mut out = Self::headless();
+        out.enumerate_into(image, dcb_offset)?;
+        Ok(out)
+    }
+
+    /// Enumerates all display outputs in place from `image` starting at `dcb_offset`
+    /// without returning a large [`BoardOutputs`] by value on the stack.
+    #[inline(never)]
+    pub fn enumerate_into(&mut self, image: &[u8], dcb_offset: u32) -> Result<(), NvStatus> {
         if (dcb_offset as usize) >= image.len() {
             return Err(NV_ERR_INVALID_OFFSET);
         }
@@ -146,12 +155,19 @@ impl BoardOutputs {
             .checked_add(hdr_len)
             .ok_or(NV_ERR_INVALID_OFFSET)?;
 
-        let mut out = Self::headless();
-        out.dcb_flags_word = u16::from_le_bytes([hdr[40], hdr[41]]);
-        out.connector_platform = connector_platform;
-        let (ccb_version, ccb_count) = parse_ccb_table(image, comm_ptr, &mut out.ccb_entries);
-        out.ccb_version = ccb_version;
-        out.ccb_count = ccb_count;
+        for slot in self.outputs.iter_mut() {
+            *slot = core::hint::black_box(None);
+        }
+        self.count = 0;
+        self.distinct_connectors = 0;
+        for slot in self.ccb_entries.iter_mut() {
+            *slot = core::hint::black_box(0);
+        }
+        self.dcb_flags_word = u16::from_le_bytes([hdr[40], hdr[41]]);
+        self.connector_platform = connector_platform;
+        let (ccb_version, ccb_count) = parse_ccb_table(image, comm_ptr, &mut self.ccb_entries);
+        self.ccb_version = ccb_version;
+        self.ccb_count = ccb_count;
         let mut seen_conn_mask: u16 = 0;
 
         for i in 0..entry_count {
@@ -172,24 +188,24 @@ impl BoardOutputs {
             if entry.is_skip() {
                 continue;
             }
-            if out.count >= MAX_BOARD_OUTPUTS {
+            if self.count >= MAX_BOARD_OUTPUTS {
                 return Err(NV_ERR_BUFFER_TOO_SMALL);
             }
             let conn = connectors
                 .get(usize::from(entry.connector_index))
                 .copied()
                 .flatten();
-            out.outputs[out.count] = Some(DisplayOutput {
+            self.outputs[self.count] = Some(DisplayOutput {
                 entry,
                 connector: conn,
             });
-            out.count += 1;
+            self.count += 1;
             if entry.connector_index < 16 {
                 seen_conn_mask |= 1u16 << entry.connector_index;
             }
         }
-        out.distinct_connectors = seen_conn_mask.count_ones() as usize;
-        Ok(out)
+        self.distinct_connectors = seen_conn_mask.count_ones() as usize;
+        Ok(())
     }
 
     /// Verifies that no enumerated output claims a head index `>= profile.max_heads`.
@@ -739,6 +755,176 @@ impl PascalEvoTopology {
     }
 }
 
+/// Per-GPU published Pascal EVO topology slot (`NV_MAX_GPUS = 8`).
+pub struct PascalEvoGpuSlot {
+    pub occupied: bool,
+    pub published: bool,
+    pub gpu_id: u32,
+    pub display_ip: u32,
+    pub board: BoardOutputs,
+    pub topology: PascalEvoTopology,
+}
+
+impl PascalEvoGpuSlot {
+    pub const fn empty() -> Self {
+        Self {
+            occupied: false,
+            published: false,
+            gpu_id: 0,
+            display_ip: 0,
+            board: BoardOutputs::headless(),
+            topology: PascalEvoTopology::empty(),
+        }
+    }
+}
+
+/// Kernel-owned per-GPU store of validated Pascal EVO display topologies.
+///
+/// Topologies are initialized in place, published once upon completion, and
+/// cleared on rollback, detach, or replacement.
+pub struct PascalEvoTopologyStore {
+    slots: [PascalEvoGpuSlot; crate::gpu::display::NV_MAX_GPUS],
+}
+
+impl Default for PascalEvoTopologyStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PascalEvoTopologyStore {
+    pub const fn new() -> Self {
+        Self {
+            slots: [const { PascalEvoGpuSlot::empty() }; crate::gpu::display::NV_MAX_GPUS],
+        }
+    }
+
+    /// Initializes and publishes a topology in place for `gpu_id`.
+    ///
+    /// If an entry for `gpu_id` already exists (replacement), it is unpublished
+    /// before re-initializing. If `init` returns an error, the slot is cleared
+    /// (rollback) so no partial or stale topology remains published.
+    #[inline(never)]
+    pub fn publish_in_place<F>(
+        &mut self,
+        gpu_id: u32,
+        display_ip: u32,
+        init: F,
+    ) -> Result<(), NvStatus>
+    where
+        F: FnOnce(&mut BoardOutputs, &mut PascalEvoTopology) -> Result<(), NvStatus>,
+    {
+        let idx = if let Some(existing) = self
+            .slots
+            .iter()
+            .position(|s| s.occupied && s.gpu_id == gpu_id)
+        {
+            existing
+        } else if let Some(free) = self.slots.iter().position(|s| !s.occupied) {
+            free
+        } else {
+            return Err(NV_ERR_INVALID_STATE);
+        };
+
+        let slot = &mut self.slots[idx];
+        slot.occupied = true;
+        slot.published = false;
+        slot.gpu_id = gpu_id;
+        slot.display_ip = 0;
+
+        if let Err(err) = init(&mut slot.board, &mut slot.topology) {
+            slot.occupied = false;
+            slot.published = false;
+            slot.gpu_id = 0;
+            slot.display_ip = 0;
+            return Err(err);
+        }
+
+        slot.display_ip = display_ip;
+        slot.published = true;
+        Ok(())
+    }
+
+    /// Clears any published or pending topology for `gpu_id` (detach / rollback).
+    pub fn clear(&mut self, gpu_id: u32) -> bool {
+        for slot in self.slots.iter_mut() {
+            if slot.occupied && slot.gpu_id == gpu_id {
+                slot.occupied = false;
+                slot.published = false;
+                slot.gpu_id = 0;
+                slot.display_ip = 0;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns the published `(board, topology, display_ip)` for `gpu_id`, if any.
+    pub fn get(&self, gpu_id: u32) -> Option<(&BoardOutputs, &PascalEvoTopology, u32)> {
+        self.slots.iter().find_map(|slot| {
+            (slot.occupied && slot.published && slot.gpu_id == gpu_id).then_some((
+                &slot.board,
+                &slot.topology,
+                slot.display_ip,
+            ))
+        })
+    }
+
+    /// Routes `NV0073` `0x0102/0x0107/0x0240/0x0250/0x0287` through [`PascalEvoDcb::control`]
+    /// when `gpu_id` has a published topology, `family == ArchFamily::Pascal`, and the EVO IP
+    /// selector (`0x0208xxxx`) matches. Returns `None` to fall through to the default path.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_evo_control(
+        &self,
+        gpu_id: u32,
+        family: ArchFamily,
+        num_heads: u32,
+        available_head_mask: u32,
+        active_head_mask: u32,
+        cmd: u32,
+        params: &mut [u8],
+    ) -> Option<NvStatus> {
+        if family != ArchFamily::Pascal {
+            return None;
+        }
+        if !matches!(
+            cmd,
+            ctrl::NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS
+                | ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED
+                | ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_TYPE
+                | ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA
+                | ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK
+        ) {
+            return None;
+        }
+        let (board, topo, display_ip) = self.get(gpu_id)?;
+        if (display_ip & 0xffff_0000) != 0x0208_0000 {
+            return None;
+        }
+        if params.len() >= 4
+            && u32::from_le_bytes([params[0], params[1], params[2], params[3]]) != 0
+        {
+            return Some(NvStatus(0x1f)); // NV_ERR_INVALID_ARGUMENT
+        }
+        let mut out_buf: [EvoOutput<'_>; MAX_BOARD_OUTPUTS] = core::array::from_fn(|_| EvoOutput {
+            dcb_index: core::hint::black_box(0),
+            display_id: 0,
+            rm_type: 0,
+            head_mask: 0,
+            connectors: &[],
+        });
+        let view = topo.build_view(
+            board,
+            &mut out_buf,
+            num_heads,
+            available_head_mask,
+            active_head_mask,
+        );
+        view.control(family, display_ip, cmd, params)
+    }
+}
+
 /// `_nv023469rm` (`0x2e2e30`): reserves the first free bit in `allocated` starting at
 /// bit 0 (CRT) or bit 8 (DFP), wrapping modulo 32.
 fn reserve_display_id(allocated: &mut u32, is_crt: bool) -> u32 {
@@ -1095,6 +1281,250 @@ mod tests {
         assert_eq!(
             topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, &board),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn gp106_evo_topology_store_lifecycle() {
+        use super::super::display_topology_vectors::TOPOLOGY_VECTORS;
+
+        let paired = TOPOLOGY_VECTORS
+            .iter()
+            .find(|v| v.name == "paired_dp_tmds")
+            .expect("paired_dp_tmds vector");
+        let single_crt = TOPOLOGY_VECTORS
+            .iter()
+            .find(|v| v.name == "single_crt")
+            .expect("single_crt vector");
+
+        let mut store = PascalEvoTopologyStore::new();
+        assert!(store.get(0x100).is_none());
+
+        // Publish once from synthetic vector.
+        store
+            .publish_in_place(0x100, 0x0208_0000, |board, topo| {
+                board.enumerate_into(paired.rom, paired.dcb_offset)?;
+                topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, board)
+            })
+            .expect("publish paired");
+        let (_, topo1, ip1) = store.get(0x100).expect("published");
+        assert_eq!(ip1, 0x0208_0000);
+        assert_eq!(topo1.supported_mask, paired.supported_mask);
+
+        // Replacement overwrites the existing GPU slot.
+        store
+            .publish_in_place(0x100, 0x0208_0000, |board, topo| {
+                board.enumerate_into(single_crt.rom, single_crt.dcb_offset)?;
+                topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, board)
+            })
+            .expect("replace with single_crt");
+        let (_, topo2, _) = store.get(0x100).expect("replaced");
+        assert_eq!(topo2.supported_mask, single_crt.supported_mask);
+
+        // Rollback on failure clears the slot instead of leaving stale state.
+        let err = store.publish_in_place(0x100, 0x0208_0000, |board, topo| {
+            board.enumerate_into(paired.rom, paired.dcb_offset)?;
+            topo.init_from_board(ArchFamily::Volta, 0x0208_0000, board)
+        });
+        assert_eq!(err, Err(NV_ERR_INVALID_STATE));
+        assert!(store.get(0x100).is_none());
+
+        // Per-GPU isolation + clear on detach.
+        store
+            .publish_in_place(0x100, 0x0208_0000, |board, topo| {
+                board.enumerate_into(paired.rom, paired.dcb_offset)?;
+                topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, board)
+            })
+            .expect("republish 0x100");
+        store
+            .publish_in_place(0x200, 0x0208_0000, |board, topo| {
+                board.enumerate_into(single_crt.rom, single_crt.dcb_offset)?;
+                topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, board)
+            })
+            .expect("publish 0x200");
+        assert!(store.clear(0x100));
+        assert!(!store.clear(0x100));
+        assert!(store.get(0x100).is_none());
+        assert_eq!(
+            store.get(0x200).unwrap().1.supported_mask,
+            single_crt.supported_mask
+        );
+    }
+
+    #[test]
+    fn gp106_evo_control_routing_and_fallthrough() {
+        use super::super::display::display_channels::{
+            DispIrqRegistry, DisplayEngineState, NV04_DISPLAY_COMMON, NV_ERR_INVALID_ARGUMENT,
+            NV_OK,
+        };
+        use super::super::display_topology_vectors::TOPOLOGY_VECTORS;
+
+        let paired = TOPOLOGY_VECTORS
+            .iter()
+            .find(|v| v.name == "paired_dp_tmds")
+            .expect("paired_dp_tmds vector");
+
+        let mut store = PascalEvoTopologyStore::new();
+        let gpu_id = 0xb300;
+        store
+            .publish_in_place(gpu_id, 0x0208_0000, |board, topo| {
+                board.enumerate_into(paired.rom, paired.dcb_offset)?;
+                topo.init_from_board(ArchFamily::Pascal, 0x0208_0000, board)
+            })
+            .expect("publish paired");
+
+        let mut disp = DisplayEngineState::new_headless();
+        let mut irqs = DispIrqRegistry::new();
+        let mut fake_edid = [0u8; 128];
+        fake_edid[0..8].copy_from_slice(&[0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]);
+        disp.configure_display_for_gpu(gpu_id, ArchFamily::Pascal, 4, 0xff, 0x0f, &fake_edid);
+        let common = disp
+            .alloc_object(0x1001, NV04_DISPLAY_COMMON, 0, 0)
+            .expect("alloc DispCommon");
+        assert_eq!(disp.object_gpu_id(common.h_object), gpu_id);
+
+        // 0107 GET_SUPPORTED -> routed to PascalEvoDcb::control.
+        let mut p107 = [0u8; 12];
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,
+                &mut p107,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(
+            u32::from_le_bytes(p107[4..8].try_into().unwrap()),
+            paired.supported_mask
+        );
+
+        // 0102 GET_NUM_HEADS -> 4.
+        let mut p102 = [0u8; 12];
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS,
+                &mut p102,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(u32::from_le_bytes(p102[8..12].try_into().unwrap()), 4);
+
+        // 0287 GET_ALL_HEAD_MASK -> 0x0f.
+        let mut p287 = [0u8; 8];
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK,
+                &mut p287,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(u32::from_le_bytes(p287[4..8].try_into().unwrap()), 0x0f);
+
+        // 0240 SPECIFIC_GET_TYPE -> DFP (2) for first output ID.
+        let first_id = paired.outputs[0].display_id;
+        let mut p240 = [0u8; 12];
+        p240[4..8].copy_from_slice(&first_id.to_le_bytes());
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_TYPE,
+                &mut p240,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(u32::from_le_bytes(p240[8..12].try_into().unwrap()), 2);
+
+        // 0250 SPECIFIC_GET_CONNECTOR_DATA -> routing mask + connector.
+        let mut p250 = [0u8; 72];
+        p250[4..8].copy_from_slice(&first_id.to_le_bytes());
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA,
+                &mut p250,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(
+            u32::from_le_bytes(p250[12..16].try_into().unwrap()),
+            paired.outputs[0].head_mask
+        );
+
+        // Non-zero subDeviceInstance is rejected.
+        let mut bad_subdev = [0u8; 12];
+        bad_subdev[0..4].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,
+                &mut bad_subdev,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_ERR_INVALID_ARGUMENT)
+        );
+
+        // 0108 (connect state) and 0245 (EDID) are left on today's path.
+        let mut p108 = [0u8; 16];
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_CONNECT_STATE,
+                &mut p108,
+                &mut irqs,
+                Some(&store),
+            ),
+            None
+        );
+        let mut p245 = [0u8; 16 + 128];
+        p245[4..8].copy_from_slice(&1u32.to_le_bytes());
+        p245[8..12].copy_from_slice(&128u32.to_le_bytes());
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SPECIFIC_GET_EDID_V2,
+                &mut p245,
+                &mut irqs,
+                Some(&store),
+            ),
+            Some(NV_OK)
+        );
+        assert_eq!(p245[16..24], fake_edid[0..8]);
+
+        // Gated off (evo_store = None) or non-Pascal family falls through (0107 unhandled -> None).
+        let mut p107_fallthrough = [0u8; 12];
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,
+                &mut p107_fallthrough,
+                &mut irqs,
+                None,
+            ),
+            None
+        );
+        disp.family = ArchFamily::Volta;
+        assert_eq!(
+            disp.handle_nv0073_ctrl_with_evo(
+                gpu_id,
+                ctrl::NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED,
+                &mut p107_fallthrough,
+                &mut irqs,
+                Some(&store),
+            ),
+            None
         );
     }
 

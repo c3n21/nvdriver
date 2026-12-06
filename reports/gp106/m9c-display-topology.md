@@ -61,3 +61,14 @@ This slice derives NVIDIA 580.178.04's GP106 EVO (`chip HAL 0x20` / `display IP 
 - **[I] Remaining wiring steps (from M9B plan items 1 and 3)**:
   1. In `gp106_vbios.rs::capture_inner`, parse the validated PROM image with `BoardOutputs::enumerate` and initialize `PascalEvoTopology::init_from_board` into per-GPU kernel-owned state (clearing on rollback/detach/replacement).
   2. At first-open control registration (`rmapi_node.rs` / `modeset_ffi::configure_live_display` under the RM API lock), gate on GP106 + display presence + EVO IP `0x0208xxxx`, resolve `subDeviceInstance` under RM object/lock discipline, and route `0x730102/0107/0240/0250/0287` through `PascalEvoDcb::control`.
+
+## 4. Wiring
+
+- **[D]/[A] Capture-time parse and per-GPU store (`src/nvidia/kernel/gp106_vbios.rs`, `src/nvidia/src/gpu/display_outputs.rs`)**:
+  - Inside `gp106_vbios::capture_inner` (gated on `gp106_vbios_prom=1`), under `lease.lock_register_io()`, reads `NV_FUSE_STATUS_OPT_DISPLAY` (`0x21c04`, `_nv030372rm`) and, when display is present (`bit 0 == 0`), `NV_PDISP_FE_IP_VER` (`0x610018`), masked `ip & 0xffff_0000` per `_nv030825rm` (`0x5d88be..0x5d88c0`).
+  - Only when `acquired.images != 0 && acquired.pci_match`, display is unfused, and `display_ip & 0xffff_0000 == 0x0208_0000`, runs `rom_dcb_factory::legacy_offset` + `BoardOutputs::enumerate_into` + `PascalEvoTopology::init_from_board` in place into `PascalEvoTopologyStore` (`EVO_TOPOLOGIES`, keyed by `gpu_id` under `EVO_LOCK`). No PROM bytes are retained after `capture_inner` returns.
+  - Cleared on rollback (failed capture/init), replacement, and GPU detach/removal (`rmapi_node.rs::nv_rs_rmapi_gpu_release` and `nv_rs_rmapi_gpu_remove`).
+- **[A] First-open registration and NV0073 routing (`src/nvidia/kernel/rmapi_node.rs`, `src/nvidia/kernel/modeset_ffi.rs`, `src/nvidia/src/gpu/display_channels.rs`)**:
+  - `rmapi_node.rs::nv_rs_rmapi_gpu_attach_registers` passes `(gpu_id, boot0_arch, words[1])` to `modeset_ffi::configure_live_display`, which configures `DisplayEngineState` for that `gpu_id` and `ArchFamily`. `try_handle_disp_alloc` records `gpu_id` on allocated display objects via `query_object_gpu_id`.
+  - Under `nv_rs_rm_api_lock` and `gp106_vbios_prom=1`, `modeset_ffi::try_handle_disp_ctrl` calls `DisplayEngineState::handle_nv0073_ctrl_with_evo`, routing `NV0073` `0x0102/0107/0240/0250/0287` (with `subDeviceInstance == 0` validation) through `PascalEvoDcb::control` when GP106 has a published `0x0208xxxx` topology. `0x0108`, `0x0245`, non-GP106 GPUs, GP106 without a published topology, and `gp106_vbios_prom=0` remain on the existing path.
+- **[A] Host verification**: `gp106_evo_topology_store_lifecycle` and `gp106_evo_control_routing_and_fallthrough` in `display_outputs.rs` verify publish/replace/rollback/clear and NV0073 routing/fallthrough using synthetic vectors.
