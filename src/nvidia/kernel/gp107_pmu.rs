@@ -23,8 +23,8 @@ use nv_rs_core::gpu::{
 };
 
 use super::{
-    instance_image, nv_rs_bringup_note, nv_rs_os_schedule_tick, reset_falcon, write_image,
-    Aperture, ImageBuffer, PAGE, PMU, SEC2,
+    instance_image, nv_rs_bringup_note, nv_rs_os_schedule_tick, pmgr_diag_read,
+    reset_falcon_traced, write_image, Aperture, ImageBuffer, PAGE, PMU, SEC2,
 };
 use crate::{clock::LinuxClock, gpu::LockedGpuRegisters};
 
@@ -990,7 +990,23 @@ impl BoardGroups {
         // All Pascal board-object units use the _nv012207rm envelope.
         let mut request = pmu_volt::build_volt_boardobjgrp_set_rpc(class);
         request[1] = unit;
-        let status = transport.execute_with_scratch(io, Queue::Low, &mut request, scratch)?;
+        let trace = matches!(note, 0x4c47_0270..=0x4c47_0273);
+        if trace {
+            io.note(0x4c47_0287, u32::from(class));
+            io.pmgr_trace = Some(PmgrTrace::default());
+        }
+        let result = transport.execute_with_scratch(io, Queue::Low, &mut request, scratch);
+        if let Some(trace) = io.pmgr_trace.take() {
+            if let Some((header, notification)) = trace.reply {
+                io.pmgr_step(0x03, header);
+                io.pmgr_step(0x04, notification);
+            }
+            match result {
+                Ok(status) => io.pmgr_step(0x07, status.0),
+                Err(status) => io.pmgr_step(0x06, status.0),
+            }
+        }
+        let status = result?;
         io.note(note, status.0);
         if status == NvStatus::OK {
             Ok(())
@@ -1059,6 +1075,7 @@ pub(super) struct Session {
     transport: pmu_fbq::Transport,
     gating: [u32; GATING_REGISTERS.len()],
     reset_on_stop: bool,
+    trace_power_rollback: bool,
     build_keys: Option<[[u8; pmu_fbq::BUILD_FIELD_BYTES]; 2]>,
 }
 
@@ -1104,6 +1121,7 @@ impl Session {
             transport: pmu_fbq::Transport::for_gp107(),
             gating: [0; GATING_REGISTERS.len()],
             reset_on_stop: false,
+            trace_power_rollback: false,
             build_keys: None,
         }
     }
@@ -1121,6 +1139,8 @@ impl Session {
             tables: tables.bytes(),
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         let result = gp107_pmu_init::start(
             &mut io,
@@ -1165,6 +1185,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         let baseline = read_clock_state(io.aperture.guard)
             .map_err(|status| StartError::Init(errno(status)))?;
@@ -1230,6 +1252,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         let result =
             Self::stage_gp106_power(&mut io, &mut self.transport, gpu_id).and_then(|mut power| {
@@ -1251,6 +1275,7 @@ impl Session {
         // without poisoning the FBQ. Use the existing verified partial-start reset
         // with ACR and framebuffer backing still owned. No runtime is published yet.
         self.reset_on_stop = true;
+        self.trace_power_rollback = true;
         StartError::Power(error)
     }
 
@@ -1466,6 +1491,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         Self::poll_gp106_power_inner(&mut io, &mut self.transport, power)
             .ok()
@@ -1484,6 +1511,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         let mut unload = gp106_pmgr::build_pmgr_unload_rpc();
         if let Ok(status) = self
@@ -1695,6 +1724,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         let is_gp106 = clock.data().thermal_guard.is_some();
         clock
@@ -1722,6 +1753,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         if let Some(guard) = clock.thermal_guard.as_mut() {
             if guard.is_tripped() {
@@ -1829,6 +1862,8 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: false,
         };
         for (index, falcon) in [pmu_fbq::FALCON_FECS, pmu_fbq::FALCON_GPCCS]
             .into_iter()
@@ -1855,11 +1890,14 @@ impl Session {
             tables: &[],
             saved_gating: self.gating,
             clock: LinuxClock,
+            pmgr_trace: None,
+            trace_power_rollback: self.trace_power_rollback,
         };
-        io.stop(&mut self.transport, self.reset_on_stop).map_err(|status| {
-            io.note(0x4c47_00d3, status.0);
-            errno(status)
-        })?;
+        io.stop(&mut self.transport, self.reset_on_stop)
+            .map_err(|status| {
+                io.note(0x4c47_00d3, status.0);
+                errno(status)
+            })?;
         self.transport.shut_down();
         Ok(())
     }
@@ -2103,17 +2141,62 @@ impl gp107_boost::Policy for RuntimeClockPolicy<'_, '_, '_> {
     }
 }
 
+#[derive(Default)]
+struct PmgrTrace {
+    iterations: u32,
+    // Last reply-shaped envelope and notification, including malformed ones.
+    reply: Option<(u32, u32)>,
+}
+
 struct PmuIo<'a, 'b> {
     aperture: &'a mut Aperture<'b>,
     framebuffer: Framebuffer,
     tables: &'a [u8],
     saved_gating: [u32; GATING_REGISTERS.len()],
     clock: LinuxClock,
+    pmgr_trace: Option<PmgrTrace>,
+    trace_power_rollback: bool,
 }
 
 impl PmuIo<'_, '_> {
     fn note(&self, stage: u32, value: u32) {
         unsafe { nv_rs_bringup_note(self.aperture.guard.pci_token(), stage, value) }
+    }
+
+    fn pmgr_step(&self, step: u32, value: u32) {
+        self.note(0x4c47_0289, step);
+        self.note(0x4c47_028a, value);
+    }
+
+    #[inline(never)]
+    fn pmgr_wait_snapshot(&mut self, count: u32) {
+        self.note(0x4c47_028b, count);
+        for register in [
+            pmu_irq_service::IRQSTAT,
+            pmu_irq_service::IRQMASK,
+            pmu_irq_service::IRQDEST,
+            pmu_ls_start::CPUCTL,
+            PMU + 0x040,
+            pmu_irq_service::MAILBOX0,
+            pmu_irq_service::EXTERNAL_ERROR,
+            pmu_fbq::MSGQ_HEAD,
+            pmu_fbq::MSGQ_TAIL,
+        ] {
+            pmgr_diag_read(self.aperture.guard, register);
+        }
+    }
+
+    #[inline(never)]
+    fn pmgr_mask_snapshot(&mut self, stage: u32, result: Result<(), NvStatus>) {
+        self.note(0x4c47_02a6, stage);
+        self.note(0x4c47_02a7, result.err().map_or(0, |status| status.0));
+        for register in [
+            pmu_irq_service::IRQSTAT,
+            pmu_irq_service::IRQMASK,
+            pmu_ls_start::IDLESTATE,
+        ] {
+            pmgr_diag_read(self.aperture.guard, register);
+        }
     }
 
     fn register(&mut self, offset: u32) -> Result<u32, NvStatus> {
@@ -2274,8 +2357,15 @@ impl PmuIo<'_, '_> {
     fn stop_partial_start(&mut self) -> Result<(), NvStatus> {
         // The session owns the Falcon. Mask host delivery and reset while
         // every address the Falcon could reach remains reserved.
+        let trace = self.trace_power_rollback;
+        if trace {
+            self.pmgr_mask_snapshot(0x01, Ok(()));
+        }
         let masked = self.write_register(pmu_ls_start::IRQMCLR, pmu_ls_start::IRQMCLR_ALL);
-        let reset = reset_falcon(self.aperture.guard, PMU).map_err(|error| {
+        if trace {
+            self.pmgr_mask_snapshot(0x02, masked);
+        }
+        let reset = reset_falcon_traced(self.aperture.guard, PMU, trace).map_err(|error| {
             if error == -110 {
                 pmu_ls_start::TIMEOUT
             } else {
@@ -2283,7 +2373,14 @@ impl PmuIo<'_, '_> {
             }
         });
         masked.and(reset)?;
-        self.write_register(pmu_ls_start::IRQMCLR, pmu_ls_start::IRQMCLR_ALL)?;
+        if trace {
+            self.pmgr_mask_snapshot(0x09, Ok(()));
+        }
+        let masked = self.write_register(pmu_ls_start::IRQMCLR, pmu_ls_start::IRQMCLR_ALL);
+        if trace {
+            self.pmgr_mask_snapshot(0x0a, masked);
+        }
+        masked?;
         let irq_mask = super::read_pri_status(self.aperture.guard, pmu_irq_service::IRQMASK)
             .map_err(|_| IO_ERROR)?;
         let idle = super::read_pri_status(self.aperture.guard, pmu_ls_start::IDLESTATE)
@@ -2617,5 +2714,30 @@ impl pmu_fbq::Io for PmuIo<'_, '_> {
 
     fn halted(&mut self) -> Result<(), NvStatus> {
         Err(INVALID_STATE)
+    }
+
+    fn rpc_trace(&mut self, step: u32, value: u32) {
+        if let Some(trace) = self.pmgr_trace.as_mut() {
+            match step {
+                0x01 => self.note(0x4c47_0288, value),
+                0x03 => trace.reply = Some((value, 0)),
+                0x04 => {
+                    if let Some((_, notification)) = trace.reply.as_mut() {
+                        *notification = value;
+                    }
+                }
+                _ => self.pmgr_step(step, value),
+            }
+        }
+    }
+
+    fn rpc_wait_exit(&mut self, terminal: bool) {
+        if let Some(trace) = self.pmgr_trace.as_mut() {
+            trace.iterations = trace.iterations.saturating_add(1);
+            let count = trace.iterations;
+            if count == 1 || terminal {
+                self.pmgr_wait_snapshot(count);
+            }
+        }
     }
 }

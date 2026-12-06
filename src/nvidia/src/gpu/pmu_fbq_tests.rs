@@ -19,6 +19,7 @@ struct Model {
     passes: u32,
     reply_queue: (Queue, u32),
     fail_head_after_reply: bool,
+    rpc_trace: Vec<(u32, u32)>,
 }
 
 impl Model {
@@ -32,6 +33,7 @@ impl Model {
             passes: 0,
             reply_queue: (Queue::Low, LPQ_HEAD),
             fail_head_after_reply: false,
+            rpc_trace: Vec::new(),
         }
     }
 
@@ -168,6 +170,14 @@ impl Io for Model {
             .copy_from_slice(&reply_message(sequence, reply));
         self.registers.insert(MSGQ_HEAD, (reply.1 + 1) % ELEMENTS);
         Ok(true)
+    }
+
+    fn rpc_trace(&mut self, step: u32, value: u32) {
+        self.rpc_trace.push((step, value));
+    }
+
+    fn rpc_wait_exit(&mut self, terminal: bool) {
+        self.rpc_trace.push((0xff, u32::from(terminal)));
     }
 
     fn init_done(&mut self) -> Result<(), NvStatus> {
@@ -738,6 +748,26 @@ fn a_read_failure_after_reply_retirement_preserves_the_transport() {
     );
     assert_eq!(transport.pending, None);
     assert!(!transport.has_failed());
+}
+
+#[test]
+fn rpc_trace_identifies_reply_and_failed_receive_step() {
+    let (mut model, mut transport) = ready();
+    let tail = model.registers[&MSGQ_TAIL];
+    model.fail_head_after_reply = true;
+    model.replies.push((2, tail, 1, 2, 0, 0, 4));
+    let mut request = bootstrap_request(FALCON_FECS, true);
+    assert_eq!(
+        transport.execute(&mut model, &mut request),
+        Err(NvStatus(0x999))
+    );
+    assert!(model.rpc_trace.ends_with(&[
+        (0xff, 0),           // First pass: no IRQ or header.
+        (0x03, 0x0100_180f), // Header bytes 0..4, including envelope sequence.
+        (0x04, 0x0201),      // Notification sequence and flags.
+        (0x20, 0x999),       // Next MSGQ head read, after retiring the reply.
+        (0xff, 1),           // Terminal pass.
+    ]));
 }
 
 #[test]

@@ -27,7 +27,7 @@
 //! Compared with 152 rows of original instructions (kinds S, I, P, R of the
 //! service oracle).  The accesses of an empty pass equal transcript lines
 //! 147617-147628, those of the INIT pass lines 147603-147608.
-use super::pmu_fbq::{Io, Transport, MSGQ_HEAD, MSGQ_TAIL};
+use super::pmu_fbq::{trace_error, traced, Io, Transport, MSGQ_HEAD, MSGQ_TAIL};
 use nv_rs_abi::NvStatus;
 
 pub const IRQSSET: u32 = 0x10_a000;
@@ -97,10 +97,10 @@ pub struct Pass {
     pub raised_again: bool,
 }
 
-fn pending<S: Io>(io: &mut S) -> Result<u32, NvStatus> {
-    let status = io.read32(IRQSTAT)?;
-    let mask = io.read32(IRQMASK)?;
-    Ok(io.read32(IRQDEST)? & status & mask)
+fn pending<S: Io>(io: &mut S, step: u32) -> Result<u32, NvStatus> {
+    let status = traced!(io, step, io.read32(IRQSTAT))?;
+    let mask = traced!(io, step + 1, io.read32(IRQMASK))?;
+    Ok(traced!(io, step + 2, io.read32(IRQDEST))? & status & mask)
 }
 
 /// One call of the class's interrupt service.  `reply` receives the reply of
@@ -119,21 +119,21 @@ pub fn service<S: Io>(
         || !matches!(gate.kernel_state, STATE_STARTED | STATE_INIT_DONE)
         || (gate.kernel_state == STATE_INIT_DONE) != transport.is_ready()
     {
-        return Err(INVALID_STATE);
+        return trace_error(io, 0x40, Err(INVALID_STATE));
     }
-    pass.pending = pending(io)?;
+    pass.pending = pending(io, 0x41)?;
     if pass.pending == 0 {
         return Ok(pass);
     }
     if pass.pending & BIT_EXTERNAL_ERROR != 0 {
-        io.state_dump(DUMP_KIND)?;
-        let value = io.read32(EXTERNAL_ERROR)?;
-        io.write32(EXTERNAL_ERROR, value & 0x7fff_ffff)?;
+        traced!(io, 0x44, io.state_dump(DUMP_KIND))?;
+        let value = traced!(io, 0x45, io.read32(EXTERNAL_ERROR))?;
+        traced!(io, 0x46, io.write32(EXTERNAL_ERROR, value & 0x7fff_ffff))?;
     }
     let mut serviced = false;
     if pass.pending & BIT_MESSAGE != 0 {
-        if io.read32(MAILBOX0)? == MAILBOX_MARKER {
-            io.write32(MAILBOX0, 0)?;
+        if traced!(io, 0x47, io.read32(MAILBOX0))? == MAILBOX_MARKER {
+            traced!(io, 0x48, io.write32(MAILBOX0, 0))?;
             pass.marker = true;
         } else {
             serviced = true;
@@ -145,20 +145,20 @@ pub fn service<S: Io>(
         }
     }
     if pass.pending & BIT_HALT != 0 {
-        io.halted()?;
+        traced!(io, 0x49, io.halted())?;
     }
-    io.write32(IRQSCLR, pass.pending)?;
+    traced!(io, 0x4a, io.write32(IRQSCLR, pass.pending))?;
     if serviced {
         if !transport.is_ready() {
             // The original calls through the unbuilt message queue here.
-            return Err(INVALID_STATE);
+            return trace_error(io, 0x4b, Err(INVALID_STATE));
         }
-        if io.read32(MSGQ_HEAD)? != io.read32(MSGQ_TAIL)? {
-            io.write32(IRQSSET, BIT_MESSAGE)?;
+        if traced!(io, 0x4c, io.read32(MSGQ_HEAD))? != traced!(io, 0x4d, io.read32(MSGQ_TAIL))? {
+            traced!(io, 0x4e, io.write32(IRQSSET, BIT_MESSAGE))?;
             pass.raised_again = true;
         }
     }
-    pass.after = pending(io)?;
+    pass.after = pending(io, 0x4f)?;
     Ok(pass)
 }
 

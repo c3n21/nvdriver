@@ -185,7 +185,29 @@ pub trait Io {
     fn halted(&mut self) -> Result<(), NvStatus> {
         Err(NOT_SUPPORTED)
     }
+    /// Observer only; providers may scope these to a particular RPC.
+    fn rpc_trace(&mut self, _step: u32, _value: u32) {}
+    fn rpc_wait_exit(&mut self, _terminal: bool) {}
 }
+
+/// Record the original error without adding a read, write, or new refusal.
+#[inline]
+pub(super) fn trace_error<S: Io, T>(
+    io: &mut S,
+    step: u32,
+    result: Result<T, NvStatus>,
+) -> Result<T, NvStatus> {
+    result.inspect_err(|error| io.rpc_trace(step, error.0))
+}
+
+/// Keep the I/O in place; evaluate it before borrowing the observer.
+macro_rules! traced {
+    ($io:ident, $step:expr, $operation:expr) => {{
+        let result = $operation;
+        trace_error($io, $step, result)
+    }};
+}
+pub(super) use traced;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InitMessage {
@@ -496,22 +518,38 @@ impl Transport {
     pub fn receive<S: Io>(&mut self, io: &mut S, reply: &mut [u8]) -> Result<(), NvStatus> {
         let mut taken_messages = 0u32;
         loop {
-            let head = io.read32(MSGQ_HEAD)?;
-            if head == io.read32(MSGQ_TAIL)? {
+            let head = traced!(io, 0x20, io.read32(MSGQ_HEAD))?;
+            if head == traced!(io, 0x21, io.read32(MSGQ_TAIL))? {
                 return Ok(());
             }
             if taken_messages >= RECEIVE_LIMIT {
-                return Err(INVALID_STATE);
+                return trace_error(io, 0x22, Err(INVALID_STATE));
             }
             taken_messages += 1;
-            let position = io.read32(MSGQ_TAIL)?;
+            let position = traced!(io, 0x23, io.read32(MSGQ_TAIL))?;
             if position >= ELEMENTS {
-                return Err(INVALID_STATE);
+                return trace_error(io, 0x24, Err(INVALID_STATE));
             }
-            io.read32(MSGQ_HEAD)?;
+            traced!(io, 0x25, io.read32(MSGQ_HEAD))?;
             let mut element = [0u8; MESSAGE_ELEMENT as usize];
-            io.surface_read(MSGQ_OFFSET + position * MESSAGE_ELEMENT, &mut element)?;
+            traced!(
+                io,
+                0x26,
+                io.surface_read(MSGQ_OFFSET + position * MESSAGE_ELEMENT, &mut element)
+            )?;
             let message = MessageElement::parse(&element);
+            // Look at the raw envelope, even if it is later rejected. The
+            // receive checks below still decide whether this is a valid reply.
+            if pmu_events::is_reply(&element) {
+                io.rpc_trace(
+                    0x03,
+                    u32::from_le_bytes([element[0], element[1], element[2], element[3]]),
+                );
+                io.rpc_trace(
+                    0x04,
+                    u32::from(u16::from_le_bytes([element[0x14], element[0x15]])),
+                );
+            }
             if message.number != self.next_number || !message.checksum_ok {
                 self.irregular_messages += 1;
             }
@@ -520,21 +558,21 @@ impl Transport {
                 || message.unit >= UNIT_LIMIT
                 || (message.unit != 0 && message.bytes > MESSAGE_BYTES_LIMIT);
             if rejected {
-                io.write32(MSGQ_TAIL, position)?;
+                traced!(io, 0x27, io.write32(MSGQ_TAIL, position))?;
                 self.rejected_messages += 1;
                 return Ok(());
             }
             if message.unit == 0 {
-                return Err(NOT_SUPPORTED);
+                return trace_error(io, 0x28, Err(NOT_SUPPORTED));
             }
             let taken = usize::from(message.bytes).max(4);
             if message.length == 0 && taken > 4 {
                 // The original is done with the element after the header
                 // and takes the body from the element that follows.
-                return Err(NOT_SUPPORTED);
+                return trace_error(io, 0x29, Err(NOT_SUPPORTED));
             }
             if taken > 4 {
-                io.read32(MSGQ_HEAD)?;
+                traced!(io, 0x2a, io.read32(MSGQ_HEAD))?;
             }
             // Byte by byte through opaque values: the kernel module cannot
             // call the compiler's copy routine.
@@ -542,42 +580,54 @@ impl Transport {
                 *kept = core::hint::black_box(*byte);
             }
             if usize::from(message.length) + 4 > taken {
-                io.write32(MSGQ_TAIL, position)?;
-                return Err(NOT_SUPPORTED);
+                traced!(io, 0x2b, io.write32(MSGQ_TAIL, position))?;
+                return trace_error(io, 0x2c, Err(NOT_SUPPORTED));
             }
-            io.write32(MSGQ_TAIL, (position + 1) % ELEMENTS)?;
+            traced!(io, 0x2d, io.write32(MSGQ_TAIL, (position + 1) % ELEMENTS))?;
             if !pmu_events::is_reply(&self.message) {
-                let now = io.event_time()?;
+                let now = traced!(io, 0x2e, io.event_time())?;
                 self.statistics.record(now, &self.message);
                 let key = (self.message[5], self.message[6]);
                 if key == pmu_events::DETACHED {
                     self.detach_pending = false;
                 }
-                io.event(pmu_events::handler(key.0, key.1), &self.message)?;
+                traced!(
+                    io,
+                    0x2f,
+                    io.event(pmu_events::handler(key.0, key.1), &self.message)
+                )?;
                 continue;
             }
             let (sequence, flags) = (self.message[0x14], self.message[0x15]);
             let pending = match self.pending {
                 Some(pending) if sequence == pending.sequence && !pending.done => pending,
-                _ => return Err(NOT_SUPPORTED),
+                _ => return trace_error(io, 0x30, Err(NOT_SUPPORTED)),
             };
             // With flags bit 1 the original copies 0x10 bytes into a buffer
             // of its own: the caller's request keeps what was posted.
             let source = pending.queue.offset() + pending.index * COMMAND_ELEMENT + REQUEST_OFFSET;
             if flags & 2 != 0 {
                 let mut short = [0u8; 0x10];
-                io.surface_read(source, &mut short)?;
+                traced!(io, 0x31, io.surface_read(source, &mut short))?;
             } else {
                 // A caller's buffer shorter than the pending request is a
                 // refusal, never an index past its end.
-                let target = reply.get_mut(..pending.bytes).ok_or(INVALID_STATE)?;
-                io.surface_read(source, target)?;
+                let target = trace_error(
+                    io,
+                    0x32,
+                    reply.get_mut(..pending.bytes).ok_or(INVALID_STATE),
+                )?;
+                traced!(io, 0x33, io.surface_read(source, target))?;
             }
-            io.read32(self.command_head(pending.queue))?;
+            traced!(io, 0x34, io.read32(self.command_head(pending.queue)))?;
             if let Some(memory) = self.memory.as_mut() {
-                memory
-                    .release(u32::from(pending.heap_offset))
-                    .map_err(|_| INVALID_STATE)?;
+                trace_error(
+                    io,
+                    0x35,
+                    memory
+                        .release(u32::from(pending.heap_offset))
+                        .map_err(|_| INVALID_STATE),
+                )?;
             }
             self.pending = Some(Pending {
                 done: true,
@@ -709,7 +759,11 @@ impl Transport {
             return Err(error);
         }
         self.last_sequence = sequence;
-        if let Err(error) = io.write32(head, (index + 1) % ELEMENTS) {
+        io.rpc_trace(
+            0x01,
+            u32::from(heap_offset) << 16 | index << 8 | u32::from(sequence),
+        );
+        if let Err(error) = traced!(io, 0x02, io.write32(head, (index + 1) % ELEMENTS)) {
             // The write may have reached the GPU despite the error.
             self.failed = true;
             return Err(error);
@@ -748,21 +802,30 @@ impl Transport {
     ) -> Result<NvStatus, NvStatus> {
         let done = |transport: &Self| transport.pending.is_some_and(|pending| pending.done);
         loop {
-            if io.interrupt_pass()? {
-                self.pass(io, request)?;
-            }
-            if done(self) {
-                return Ok(NvStatus::OK);
-            }
-            let status = io.timeout_check(timeout, REPLY_CHECK_LINE)?;
-            if status == TIMEOUT {
-                if io.interrupt_pass()? {
+            let result = (|| {
+                if traced!(io, 0x10, io.interrupt_pass())? {
                     self.pass(io, request)?;
                 }
-                return Ok(if done(self) { NvStatus::OK } else { TIMEOUT });
-            }
-            if status != NvStatus::OK {
-                return Err(NOT_SUPPORTED);
+                if done(self) {
+                    return Ok(Some(NvStatus::OK));
+                }
+                let status = traced!(io, 0x11, io.timeout_check(timeout, REPLY_CHECK_LINE))?;
+                if status == TIMEOUT {
+                    io.rpc_trace(0x12, status.0);
+                    if traced!(io, 0x13, io.interrupt_pass())? {
+                        self.pass(io, request)?;
+                    }
+                    return Ok(Some(if done(self) { NvStatus::OK } else { TIMEOUT }));
+                }
+                if status != NvStatus::OK {
+                    io.rpc_trace(0x14, status.0);
+                    return Err(NOT_SUPPORTED);
+                }
+                Ok(None)
+            })();
+            io.rpc_wait_exit(!matches!(result, Ok(None)));
+            if let Some(status) = result? {
+                return Ok(status);
             }
         }
     }
