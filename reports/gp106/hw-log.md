@@ -189,3 +189,10 @@ Each entry is written before the run and completed after it.
   display topology + NV0073 routing (gp106_vbios_prom=1), T-M9E Pascal dp_aux layout, rom_dcb fixed-size reads.
 - Modparams: gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1. Pre-checks: taint 14336 (unchanged), no
   D-state tasks, both functions on vfio-pci. Kernel gate passed on this tree (largest stack 1016).
+- Result (20261206-082847-rust-regress-0806): all steps rc=0, vm_exit=0, taint 14336 before/after, host_after=ok. CUDA
+  verified, fp32 3735.8 GFLOPS, clock 1708.5 / mem 4004 MHz reported, rmmod rc 0, PROM read 247808 bytes. PCIe copies
+  3.1 GB/s (pascal_link_train not set this run). Control replies vs stock: 23 -> 17 differing pairs. Now equal to
+  stock [HW-own]: 0x20800111 short name (T-M2L2 lookup with the PMU build keys), 0x00800289 passthru, 0x1f0, 0x202,
+  0x205, 0x208f1105. Remaining: 0x20800406 (live timestamps, expected), 0x20801823 +0x28 0x453d03 vs stock 0x454d03
+  (one bit, live LNKCAP; to explain), 0x20801218 (T-M2K), 0x20801303 heap (T-M2G2), 0x2080852e/a097/a612/a618/a61f
+  (power/perf/fan, M5/M7).
