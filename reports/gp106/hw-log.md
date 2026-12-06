@@ -239,3 +239,8 @@ Each entry is written before the run and completed after it.
     probe (Gen1) and never refreshed; stock reads it live. Fix: read at control time (T-M2N follow-up).
   - **Power telemetry**: not exercised. With gp106_boost=1 the boost branch returns before gp106_power_admitted, and the
     boost runtime passes no power context, so power.draw is N/A (limits shown are the GV100 template 300/150 W).
+- Follow-up run power-only (gp106_pmu=1 gp106_vbios_prom=1 pascal_link_train=3 gp106_pmu_power=1, no boost): host clean
+  (taint 14336 -> 14336, host_after=ok), but the guest FAILED: notes 4c470268=1 (admitted), 4c470270=0 (first upload
+  ok), 4c47027f=0xfffffffb (-5), 4c4700d3=0x40; the runtime never came up: nvidia-smi rc=6, cuda_basic rc=1, baseline
+  rc=2, rmmod rc=1. Two defects: the power path fails (cause open), and its failure is not fail-safe (no fallback to
+  the plain PMU session). Do not use gp106_pmu_power=1 until fixed (T-M5D).
