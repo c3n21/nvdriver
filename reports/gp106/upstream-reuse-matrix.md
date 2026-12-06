@@ -36,8 +36,9 @@ authentication, hardware protections and the board's own limits (VBIOS 80/180/20
 - **fp32 gap (78 % of stock):** [D] compute-bound kernel; our core is **programmed to 1506 MHz** (VBIOS VPState boost
   point, hw-log.md:118), 1708.5 MHz is only the reported value; per-clock efficiency is 96.9 % of peak, as at boot
   clocks. [I] Stock under load runs near 1.94 GHz (VBIOS max 1999 MHz), which matches 77.8 % exactly. None of the PRs
-  changes fp32: it needs Boost 3.0 (M6, with M5 power). Our reported clock (1708.5) also disagrees with the programmed
-  one — a reporting parity issue to fix. Discriminating measurement: `clock64()` vs `%globaltimer` inside the kernel on
+  changes fp32: it needs Boost 3.0 (M6, with M5 power). The reported 1708.5 MHz is not a bug: it is the static clock
+  attribute stock 580 also reports (M2D matched it to stock), so it must not be changed to the programmed value; it simply
+  is not a measurement of the running clock. Discriminating measurement: `clock64()` vs `%globaltimer` inside the kernel on
   both arms, and `nvidia-smi -lms 50` during a 10 s FMA loop on stock.
 - **DRAM gap (11 %):** exactly the 405 vs 4004 MHz memory clock: M7.
 - **M7:** port #554's execution framework (3-4 days) + REA builder bit-exact against our captures (1.5-3 weeks)
@@ -60,5 +61,5 @@ authentication, hardware protections and the board's own limits (VBIOS 80/180/20
 1. **#611 TLB invalidate fix** — real bug on every flush, 3 small commits. (in progress)
 2. **MSI events** (`f166cc5c`/`1b970cf6`) for GP106 — removes the 8 one-second polls; REA the GP106 engine table first.
 3. **#515** DMA-BUF guard.
-4. **Clock reporting**: report the programmed 1506 MHz (or what 580 reports for this state), not 1708.5.
+4. ~~Clock reporting~~: withdrawn — 1708.5 MHz is stock's own static clock attribute (M2D parity), not the running clock.
 5. M5 sensor-only telemetry with #530's 0x2a serializer; then M6; M7 framework port in parallel with the builder REA.
