@@ -219,3 +219,12 @@ Each entry is written before the run and completed after it.
 - gp106/dev ed6a36ea. LAB_STRESS="cycles=10 minutes=30 processes=2", modparams gp106_pmu=1
   gp106_vbios_prom=1 gp106_boost=1, LAB_TIMEOUT=10800. Pre-checks: taint 14336, no D-state tasks. M10 stability baseline
   before MSI/power telemetry land.
+- Result m10-soak-1 (20261206-131621): PASS (tools/gp106/lab_report.py). vm_exit=0, taint 14336 -> 14336, host_after=ok.
+  10/10 load-use-unload cycles, 30-minute CUDA soak, 2-process parallel step, 192 steps, 0 flagged diagnostics.
+  Single-process minima: fp32 3705.7 GFLOPS, kernel_copy 16.413 GB/s, d2d 16.504, h2d 3.03, d2h 3.05 GB/s (Gen1;
+  no link training in this run). First M10 stability baseline for gp106/dev 3e8589a2.
+
+## 2026-12-06 — batch-0806 (tools/gp106/vfio-lab/batch.sh, plan batch-0806.plan), gp106/dev 270a67da
+- Runs in order, stop on first failure: stock clock-probe; rust clock-probe; rust msi-off; rust msi-on; rust power-on
+  (first hardware run of gp106_msi=1 and gp106_pmu_power=1). All rust runs with pascal_link_train=3 (also tests the
+  T-M2N LNKCAP prediction). Pre-checks by run.sh per run; taint 14336, no D-state tasks at start.
