@@ -152,3 +152,27 @@ no dropped events). `LAB_MODPARAMS="phases=modeset"`: nvidia + nvidia-uvm loaded
 lights the DisplayPort monitor on **card0-DP-2 at 3440x1440**; DP-1, DP-3, DVI-D-1 and HDMI-A-1 report disconnected;
 fbcon moves to nvidia-drmdrmfb (fb0). The EDID was not saved (sysfs reports size 0, so the `-s` test skipped it;
 fixed in guest-test.sh), but the EDID read crosses DP AUX inside the trace.
+
+### Display: DP AUX register block [T]
+
+During the capture-2 bring-up stock drives DP-2 through **AUX port 2**, consistent with the board data: DP-2 is DCB
+paths 3/4 with I2C index 8, and CCB entry 8 = `0x10000048` is I2C port 8 (bits 4:0) and AUX port 2 (bits 9:5), the
+CCB 4.1 rule of T-M9C. The AUX block observed is **base `0xd940 + port*0x50`** (port 0 at 0xd940, port 2 at 0xd9e0):
+
+| Offset | Observed use |
+|---|---|
+| +0x00..+0x0f | data (four dwords read after a read completes) |
+| +0x10 | transaction address (e.g. DPCD 0xf0000, then 0xe000d) |
+| +0x14 | control: bit 16 set to start and polled until clear; bit 31 set and cleared around transactions; low nibble = length - 1 (9 for a 10-byte read) |
+| +0x18 | status/reply (0x1000000a after the 10-byte read; 0x10000000 idle) |
+| +0x24 | 0x7d000fa (written to 0 then back on every port at start) |
+| +0x28 | 0xfa / 0x100fa toggled around transactions |
+| +0x2c | 0xc80 |
+| +0x30 | pad/enable control 0x23a2 / 0x23a3 / 0xe3a1 / 0xe3a0 |
+| +0x3c | 0/1 handshake |
+
+[A] nvdriver's `gpu/dp_aux.rs` uses `NV_PMGR_DP_AUX_BASE = 0xe400`, stride 0x80, ADDR +0x20 / CTRL +0x24 /
+STAT +0x28: that does not match what stock does on GP106 (stock touches 0xe600-0xe61c only 15 times). The control
+bit meanings above are [I] from the access pattern and must be confirmed against 580's AUX functions before M9 uses
+them (T-M9E).
+
