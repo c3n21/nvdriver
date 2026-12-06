@@ -64,10 +64,15 @@ trace)
     cat "$T/trace_pipe" >"$R/mmiotrace.txt" &
     TP=$!
     log "mmiotrace on (tracer=$(cat $T/current_tracer))"
+    # LAB_MODPARAMS="phases=modeset" traces only module load and the display bring-up.
+    PHASES=all
+    case " $(cat "$R/modparams" 2>/dev/null) " in *" phases=modeset "*) PHASES=modeset ;; esac
+    log "trace phases=$PHASES"
     echo "MARK modprobe" >"$T/trace_marker"
     run modprobe 120 modprobe nvidia NVreg_EnableGpuFirmware=0 || { dmesg >"$R/dmesg.txt"; }
     run modprobe_uvm 60 modprobe nvidia-uvm
     nvidia-modprobe -c 0 -u >/dev/null 2>&1
+    if [ "$PHASES" = all ]; then
     echo "MARK smi_q" >"$T/trace_marker"
     run smi_q 180 nvidia-smi -q
     echo "MARK smi_power" >"$T/trace_marker"
@@ -76,6 +81,8 @@ trace)
     run baseline 600 gp106_baseline 2
     echo "MARK smi_after" >"$T/trace_marker"
     run smi_after 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
+    fi
+    lsmod | grep -E '^nvidia' >"$R/lsmod-before-modeset.txt"
     # Display (M9): a DP monitor is attached (2026-12-05). nvidia-drm with fbdev makes stock run
     # the EVO core/head/SOR bring-up, DP AUX (DPCD/EDID) and link training on this board.
     echo "MARK modeset" >"$T/trace_marker"
@@ -86,7 +93,9 @@ trace)
     for c in /sys/class/drm/card*-*; do
         [ -e "$c/status" ] || continue
         echo "$(basename "$c") status=$(cat "$c/status") enabled=$(cat "$c/enabled" 2>/dev/null) modes=$(head -n3 "$c/modes" 2>/dev/null | tr '\n' ' ')"
-        [ -s "$c/edid" ] && cp "$c/edid" "$R/edid-$(basename "$c").bin"
+        # sysfs reports edid as size 0; copy and keep only non-empty results.
+        cat "$c/edid" >"$R/edid-$(basename "$c").bin" 2>/dev/null
+        [ -s "$R/edid-$(basename "$c").bin" ] || rm -f "$R/edid-$(basename "$c").bin"
     done >"$R/drm-connectors.txt" 2>&1
     log "drm connectors: $(grep -c 'status=connected' "$R/drm-connectors.txt") connected"
     run fbset 10 cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/name

@@ -54,7 +54,10 @@
               structuredExtraConfig = with lib.kernel; { MMIOTRACE = yes; };
             })
             else pkgs.linuxPackages_zen;
-          boot.blacklistedKernelModules = [ "nouveau" "nvidiafb" ];
+          # The trace arm loads nvidia-modeset/nvidia-drm itself (with modeset=1) inside a traced phase;
+          # stop them being auto-loaded together with nvidia.
+          boot.blacklistedKernelModules = [ "nouveau" "nvidiafb" ]
+            ++ lib.optionals (arm == "trace") [ "nvidia_drm" "nvidia_modeset" ];
           boot.extraModulePackages = lib.optional (arm == "stock" || arm == "trace") stock.mod;
           boot.kernelParams = [ "console=ttyS0,115200" "panic=10" "oops=panic" ];
           networking.hostName = "gp106-lab";
@@ -76,7 +79,7 @@
               # nvidia-rs/580.178.04/*.fw packs extracted from the 580 package (tools/extract_gv100_firmware.py).
               labfw = { source = "$LAB_FIRMWARE"; target = "/labfw"; };
             };
-            qemu.options = [
+            qemu.options = lib.optionals (arm == "trace") [ "-vga none" ] ++ [
               "-device pcie-root-port,id=gpurp,chassis=1,slot=1"
               "-device vfio-pci,host=${gpuHost},bus=gpurp,addr=00.0,multifunction=on"
               "-device vfio-pci,host=${audioHost},bus=gpurp,addr=00.1"

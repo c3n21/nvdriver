@@ -175,3 +175,11 @@ Each entry is written before the run and completed after it.
   (built on kenjy), VM /nix/store/h9irr68qrnv18vymhmhkdwb4flz5h0hw-nixos-vm.
 - Phases (trace MARKs): modprobe, smi_q, smi_power, cuda (gp106_baseline 2), smi_after, modeset (nvidia-drm modeset=1
   fbdev=1, DP monitor attached), modeset_settled, end. LAB_TIMEOUT=3600.
+- Result stock-trace-1 (20261206-010146): all steps rc=0, vm_exit=0, 3,919,421 trace lines, no lost events; taint
+  14336 before and after, both functions on vfio-pci, host_after=ok. The modeset phase captured nothing (nvidia-drm
+  auto-loaded without modeset=1). Analysis: reports/gp106/trace1-stock.md.
+
+## 2026-12-06 — stock-trace-2-modeset (trace arm, LAB_MODPARAMS="phases=modeset")
+- Trace arm fixed: nvidia_drm/nvidia_modeset blacklisted for auto-load, `-vga none`. Same pre-checks as above.
+- Result (20261206-010556): all steps rc=0, 2,561,361 lines, no overrun or dropped events. Stock drives the DP
+  monitor on card0-DP-2 at 3440x1440; fbcon on nvidia-drmdrmfb. Host after: see host.txt in the results directory.

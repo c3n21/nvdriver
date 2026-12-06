@@ -1,0 +1,75 @@
+# Stock 580.178.04 under in-guest mmiotrace — capture 1 (2026-12-06)
+
+Evidence category: **[T] observed original behaviour** (stock driver on this board, disposable VFIO guest, tracing
+approved by the user on 2026-12-05). The trace itself stays outside the repo:
+`~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1/mmiotrace.txt` (3,919,421 lines, 152 MB; ring
+buffer reported no lost events; host taint unchanged at 14336, both functions back on vfio-pci).
+
+## Capture
+
+| Phase (MARK) | Lines | Content |
+|---|---:|---|
+| modprobe | 0 | module load only: 580 initialises the GPU at first open, not at load |
+| smi_q | ~1.05 M | first open: full RM init (PMU/SEC2/ACR, PMU table uploads, PMGR load) + `nvidia-smi -q` |
+| smi_power | ~0.94 M | a second full init (nothing holds the GPU open between nvidia-smi runs) + power/clock query |
+| cuda | ~0.99 M | init + `gp106_baseline 2` (P8 -> P0 memory switch) |
+| smi_after | ~0.94 M | init + power/clock query after load |
+| modeset | 0 | **not captured**: nvidia-modeset/nvidia-drm were auto-loaded at 12.2 s with nvidia, without modeset=1, so the later `modprobe nvidia-drm modeset=1` was a no-op. Fixed in the trace arm (blacklisted auto-load, `-vga none`, `LAB_MODPARAMS="phases=modeset"`); see capture 2. |
+
+Guest PCI view: GPU BAR0 at 0x81000000; the BAR2 window used for instance memory and the PMU super-surface is PCI
+BAR3 at 0x7010000000 (most of RM's writes, ~830 k per init).
+
+## PMU command transport [T]
+
+- Two FBQ command queues in the super-surface, both 16 x 0x800-byte elements: one posted through `0x10a4a0`
+  (element 0 at BAR3 0x701000a200), one through `0x10a4a4` (element 0 at BAR3 0x7010012200). With
+  `pmu_fbq.rs`'s layout (HPQ +0x200, LPQ +0x8200) both give a super-surface base of BAR3 0x701000a000.
+- Element layout as written by stock: `+0x0` element index (u32), `+0x4` total bytes (u16); `+0x8` the 0xc-byte
+  command header `unit, size=0xc, ctrl=1, seq, …, request offset 0x14`; payload from `+0x14`.
+- Message queue head/tail `0x10a4c8/0x10a4cc` as in nvdriver.
+- Per init, stock posts about 136 commands. Units seen (per init): 0x02, 0x03, 0x06, 0x0f on the 0x10a4a0 queue;
+  0x04, 0x08, 0x0a, 0x0c, 0x0d, 0x0e, 0x11, 0x12, 0x13, 0x14, 0x18 on the 0x10a4a4 queue.
+
+## PMGR (unit 0x18) wire order, first init [T]
+
+| Time | seq | Payload head (`00 18 op 00 1b …`) | Body |
+|---|---:|---|---|
+| 18.488 | 5 | op 0 | group word 0x2a, total 0x38 |
+| 18.492 | 6 | op 0 | 0x26, total 0x58 |
+| 18.523 | 7 | op 0 | 0x27, total 0x418 |
+| 18.538 | 8 | op 0 | 0x28, total 0x178 |
+| 18.563 | 9 | op 0 | 0x29, total 0x208 |
+| 18.604 | 27 | op 4 | populated (0x2004005d, …), total 0xe8 |
+| 19.381 | 19 | op 2 | total 0x28 |
+| 20.858 | 43 | op 0 | 0x128, total 0x88 |
+| 21.071 | 62 | op 3 | total 0x24 |
+
+[I] The op-0 commands carry little inline data; the group contents are presumably in super-surface regions written
+just before each post (to be attributed). This is the post-boot PMGR order that T-M5B3 could not establish
+offline; it still has to be matched against the m5b/m5b2/m5b3 REA (BOARDOBJ_GRP_CMD layout, PMGR_LOAD) before any
+implementation.
+
+## Reproduce
+
+```sh
+T=~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1/mmiotrace.txt
+python3 tools/gp106/mmiotrace_analyze.py phases $T
+python3 tools/gp106/fbq_decode.py $T 0x81000000 0x7010012200 0x701000a200 > fbq.txt
+```
+
+## Next
+
+1. Attribute the super-surface regions each op-0 PMGR command refers to, and decode them against m5b3's group
+   layouts (80/180/200 W limits etc.); match op 4/2/3 to PMGR_LOAD / the power-monitor start (T-M5B3).
+2. The memory clock switch in the `cuda` phase: SEQ unit commands and the FBPA/PLL register writes (T-M7A).
+3. Display: decode capture 2 (below): EVO core/head/SOR programming, DP AUX (DPCD, EDID) and link training.
+4. The m2g/m2h checklists: `mmiotrace_analyze.py checklist` output (33 k lines) to be read against each report.
+
+## Capture 2 — display bring-up only (2026-12-06)
+
+`~/nvdriver-ref/lab-results/20261206-010556-trace-stock-trace-2-modeset/mmiotrace.txt` (2,561,361 lines; no overrun,
+no dropped events). `LAB_MODPARAMS="phases=modeset"`: nvidia + nvidia-uvm loaded, then `modprobe nvidia-modeset` and
+`modprobe nvidia-drm modeset=1 fbdev=1` inside MARK modeset .. modeset_settled (2.51 M lines). [T] Result: stock
+lights the DisplayPort monitor on **card0-DP-2 at 3440x1440**; DP-1, DP-3, DVI-D-1 and HDMI-A-1 report disconnected;
+fbcon moves to nvidia-drmdrmfb (fb0). The EDID was not saved (sysfs reports size 0, so the `-s` test skipped it;
+fixed in guest-test.sh), but the EDID read crosses DP AUX inside the trace.
