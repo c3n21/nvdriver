@@ -228,3 +228,14 @@ Each entry is written before the run and completed after it.
 - Runs in order, stop on first failure: stock clock-probe; rust clock-probe; rust msi-off; rust msi-on; rust power-on
   (first hardware run of gp106_msi=1 and gp106_pmu_power=1). All rust runs with pascal_link_train=3 (also tests the
   T-M2N LNKCAP prediction). Pre-checks by run.sh per run; taint 14336, no D-state tasks at start.
+- Result batch-0806 (lab-results/batch-20261206-135713-pg38padt): 5/5 runs PASS, host unchanged each run.
+  - **Clocks under load [HW]**: stock SM 1993 MHz median (probe; 1987-2000; nvidia-smi 1999), memory 3802 MHz (P2, not
+    P0), board power ~78 W, 58 °C. Ours SM 1505.8 MHz (probe), memory 405 MHz. The fp32 gap is the core clock: stock
+    boosts to ~2.0 GHz, ours sits at the 1506 MHz VBIOS point. Our nvidia-smi reports 892 MHz under load while the probe
+    measures 1506 MHz: NVML clock reporting bug (new). Stock fp32 in this run 3948 GFLOPS (short benchmark includes the
+    clock ramp from 139 MHz idle; earlier stock runs 4804).
+  - **MSI [HW]**: cuda_basic 0x20801702 polls 8 (gp106_msi=0) -> 0 (gp106_msi=1). T-M2M confirmed.
+  - **Gen3 [HW]**: link 8 GT/s x16, h2d ~11.1 GB/s. LNKCAP index 3 still 0x453d03 at Gen3: our value is read once at
+    probe (Gen1) and never refreshed; stock reads it live. Fix: read at control time (T-M2N follow-up).
+  - **Power telemetry**: not exercised. With gp106_boost=1 the boost branch returns before gp106_power_admitted, and the
+    boost runtime passes no power context, so power.draw is N/A (limits shown are the GV100 template 300/150 W).
