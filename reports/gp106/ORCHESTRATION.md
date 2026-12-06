@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06 ~14:35: merged T-M7C (c89035a4) and T-M5D (power fallback + combined session). antigravity (new account) quota reached again, reset ~15:30: T-M7B round 4 (task_f45518fb0252, worktree gp106-m7b-builder-2) and T-M2O (task_2dc0a9bb7bd5, worktree gp106-m2o-controls) stopped; resume both after the reset. pi free.
+
 - 2026-12-06: user switched the Antigravity account. antigravity: T-M7C resumed (ctx_b0e210c7934e) and T-M7B round 4 (ctx_c3f4eed26ace). T-M5B4 retired: T-M5C (merged 270a67da) matches all four uploaded PMGR classes; only the 0x29 policy class remains, withheld by design. Merged T-M5C after resolving conflicts with T-M2M. m10-soak-1 PASS. batch-0806 running (clock probe, MSI A/B, power telemetry).
 
 - 2026-12-06 ~15:15: antigravity 'Individual quota reached' again (resets ~19:30) during T-M5C and T-M7C. T-M5C handed to pi for build/gate completion only (ctx_31708c3f26a1, worktree gp106-m5c-power; no new REA). T-M7C stopped with 8 uncommitted files (worktree gp106-m7c-mclk-framework; retry task_e053bbb93f9d with antigravity after the reset). Merged T-M10C lab report (cda9e530), T-M2N LNKCAP analysis (e7d3384f), T-M10D batch runner (e31c0173).
