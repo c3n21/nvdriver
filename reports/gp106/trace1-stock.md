@@ -82,6 +82,26 @@ stream of `(size << 16) | opcode` records. Observed opcodes, semantics [I] from 
 | 0x13 | 0x12c | wait |
 | 0x0b, 0x20, 0x22, 0x34, 0x14, 0x16 | small immediates | control / end (0x16 last) |
 
+Emitters [D] (callers of the shared append helpers `_nv056244rm`/`_nv056245rm` with the opcode in ecx/r8d):
+0x0b `_nv056264rm`; 0x13 `_nv056267rm`/`_nv056270rm`; 0x14 `_nv056268rm`; 0x15 (preceded by 0x01/0x02)
+`_nv056263rm`; 0x16 `_nv056265rm`; 0x20 `_nv056266rm`; 0x21 `_nv056272rm` (WRITE_REG); 0x22/0x23 `_nv056260rm`;
+0x2e `_nv056269rm`; 0x34/0x35 `_nv056261rm`; 0x41/0x42 `_nv056236rm`/`_nv056237rm`; 0x43 `_nv056259rm`. Record
+format: `(word_count << 16) | opcode`, word_count including the header. Op 0x00 (2 words, args 0x20000/0x2/0x0,
+just before each poll) has no emitter identified yet. The clock builders calling them: `_nv020814rm` (0x22d770: 79
+WRITE_REG, 10 delays, 0x16, 0x13) and `_nv020817rm` (0x231bd0: 56 WRITE_REG, 8 delays), with the PLL helpers
+`_nv012780rm`/`_nv012781rm` (REFMPLL source mux 0x1373f4), `_nv020830rm` (DRAMPLL 0x132000/04) and `_nv020853rm`.
+
+Structure of the P8 -> P0 script (`tools/gp106/seq_decode.py`), [T] content, [I] reading:
+1. 0x14 (0x10200, 0x2b5f070); 0x0b/0x22 save `0x62c040`, `0x616340` (display) into slots 0xa/0xb; 0x34 0xc; 0x20 (1, 0).
+2. DRAM to idle: `0x9a0910/14` (refresh), `0x9a0210`, `0x9a0310`, GDDR5 MRS via `0x9a0200 = 0x828f1000 / 0x028f1000`,
+   `0x9a0090`, 1 ms delays (0x2e 0x3e8).
+3. Clock switch: `0x9a0698/069c/0824`, `0x100750`, REFMPLL source mux `0x1373f4` and coefficients `0x13202x/0x13203x`,
+   lock poll `0x137390`; DRAMPLL `0x132000/04` and its poll.
+4. Bring-up: `0x1373f4/0x1373ec`, `0x9a0824`, `0x9a1f34/38`, `0x9a0d34`, waits (0x13 0x12c), `0x9a065c`, `0x9a08e0`,
+   `0x9a0090`, MRS again, new refresh `0x9a0978`, `0x9a0910/14 = 0xa40e0000`.
+5. Training/settle: poll `0x900974 + 0x4000*i` (3 FBPs; mask 0xf, timeout 0x7a120); final `0x9a0800`, `0x9a0910/14`.
+6. Restore: 0x20 (0, 0), 0x34 0xd, `0x62c000 = 0x0f0f0f00`, end 0x16.
+
 This script is an output of RM's script builder for this board (VBIOS memory clock/timing tables, M token; see
 m7a-mclk-rea.md). It is **not** to be replayed as captured bytes: it is the bit-exact oracle for implementing the
 builder from the REA (T-M7B), and each opcode's meaning must still be confirmed against the 580 builder functions.
@@ -113,6 +133,7 @@ T=~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1/mmiotrace.txt
 python3 tools/gp106/mmiotrace_analyze.py phases $T
 python3 tools/gp106/fbq_decode.py $T 0x81000000 0x7010012200 0x701000a200 > fbq.txt
 mkdir -p seq && python3 tools/gp106/seq_dump.py $T seq
+python3 tools/gp106/seq_decode.py seq/seq-14-cuda-*.bin
 ```
 
 ## Next
