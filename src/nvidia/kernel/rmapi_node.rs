@@ -1586,7 +1586,10 @@ pub(crate) unsafe fn lookup_channel(
         };
         let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
         let engine = engines.by_gpu_mut(info.gpu);
-        let graphics = if engine.as_ref().is_some_and(|engine| engine.has_gp107_graphics()) {
+        let graphics = if engine
+            .as_ref()
+            .is_some_and(|engine| engine.has_gp107_graphics())
+        {
             info.has_graphics_object
         } else {
             info.runlist == 0
@@ -2207,6 +2210,19 @@ pub(crate) unsafe fn legacy_bar1_retained(pci: *mut core::ffi::c_void) -> bool {
     }
 }
 
+/// Runs the same stall interrupt service as `MC_SERVICE_INTERRUPTS` (`0x20801702`) for one GPU.
+///
+/// # Safety
+/// Caller holds the RM API node lock (`nv_rs_rmapi_node_trylock` / `nv_rs_rmapi_lock`).
+#[cfg(not(nv_rs_edu_guest))]
+pub(crate) unsafe fn service_gpu_interrupts(gpu_id: u32) {
+    unsafe {
+        if let Some(engine) = (&mut *ptr::addr_of_mut!(LIVE_ENGINES)).by_gpu_mut(gpu_id) {
+            engine.service_interrupts();
+        }
+    }
+}
+
 /// Deactivates the live GV100/legacy/GSP-RM engine before teardown.
 ///
 /// # Safety
@@ -2243,7 +2259,9 @@ pub(crate) unsafe fn deactivate_runtime_checked(
                 crate::gsp_bringup::teardown_gsp_rm(gpu_id);
             }
             let engines = &mut *ptr::addr_of_mut!(LIVE_ENGINES);
-            let gp107 = engines.by_gpu(gpu_id).is_some_and(|engine| engine.has_gp107_graphics());
+            let gp107 = engines
+                .by_gpu(gpu_id)
+                .is_some_and(|engine| engine.has_gp107_graphics());
             let stopped = if lost {
                 if let Some(engine) = engines.by_gpu_mut(gpu_id) {
                     engine.active = false;

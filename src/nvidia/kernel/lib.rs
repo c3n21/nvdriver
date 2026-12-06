@@ -53,14 +53,16 @@ mod ga10x_gsp;
 mod ga10x_mem;
 #[cfg(not(nv_rs_edu_guest))]
 mod ga10x_objects;
-#[allow(dead_code)]
-mod gpu;
-#[allow(dead_code)]
-mod gpu_registry;
+#[cfg(not(nv_rs_edu_guest))]
+mod gp102_events;
 #[cfg(not(nv_rs_edu_guest))]
 mod gp106_vbios;
 mod gp107_firmware;
 mod gp107_gr;
+#[allow(dead_code)]
+mod gpu;
+#[allow(dead_code)]
+mod gpu_registry;
 mod gr_bringup;
 mod gsp_bringup;
 #[cfg(not(nv_rs_edu_guest))]

@@ -107,6 +107,14 @@ static bool gp106_boost = false;
 module_param(gp106_boost, bool, 0400);
 MODULE_PARM_DESC(gp106_boost, "Lab: on GP106 with gp106_pmu=1 and gp106_vbios_prom=1, boost core clocks to stock P0 via PMU (default: 0)");
 bool nv_rs_gp106_boost(void) { return gp106_boost; }
+static bool gp106_msi = false;
+module_param(gp106_msi, bool, 0400);
+MODULE_PARM_DESC(gp106_msi, "GP106: arm an MSI vector for engine non-stall RM events and GR stall service (default: 0)");
+bool nv_rs_gp106_msi(void) { return gp106_msi; }
+static unsigned int gp102_events = 3;
+module_param(gp102_events, uint, 0444);
+MODULE_PARM_DESC(gp102_events, "GP106 MSI events mode when gp106_msi=1: bit 0 non-stall RM events, bit 1 PGRAPH stall service (default: 3; 0 = disabled)");
+unsigned int nv_rs_gp102_events(void) { return gp102_events; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");
