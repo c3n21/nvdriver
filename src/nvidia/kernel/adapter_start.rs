@@ -2668,20 +2668,37 @@ fn try_gp106_pmu_session(
     fb_bytes: u64,
 ) -> Result<bool, i32> {
     use crate::gp107_firmware::{self, Gp107ClockRunError};
-    use nv_rs_core::gpu::gp10x_pmu_admission::{gp106_boost_admitted, pmu_mode, PmuMode};
+    use nv_rs_core::gpu::gp10x_pmu_admission::{
+        gp106_boost_admitted, gp106_mclk_admitted, pmu_mode, PmuMode,
+    };
     const NOTE_GP106_PMU_FALLBACK: u32 = 0x4c47_01d0;
     const NOTE_GP106_PMU_SESSION: u32 = 0x4c47_01d1;
     const NOTE_GP106_BOOST_ADMIT: u32 = 0x4c47_01f0;
     const NOTE_GP106_BOOST_FAIL: u32 = 0x4c47_01f5;
+    const NOTE_GP106_MCLK_ADMIT: u32 = 0x4c47_0240;
+    const NOTE_GP106_MCLK_REFUSE: u32 = 0x4c47_0245;
     unsafe extern "C" {
         fn nv_rs_gp106_pmu() -> bool;
         fn nv_rs_gp106_vbios_prom() -> bool;
         fn nv_rs_gp106_boost() -> bool;
+        fn nv_rs_gp106_mclk() -> bool;
     }
     let pci = lease.pci_token();
     let use_pmu = unsafe { nv_rs_gp106_pmu() };
     let use_prom = unsafe { nv_rs_gp106_vbios_prom() };
     let use_boost = unsafe { nv_rs_gp106_boost() };
+    let use_mclk = unsafe { nv_rs_gp106_mclk() };
+    match gp106_mclk_admitted(profile.id, use_pmu, use_prom, use_mclk) {
+        Ok(true) => {
+            // M7C execution framework is gated behind gp106_mclk=1; T-M7B builder
+            // is separate work, so no script is submitted yet.
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_MCLK_ADMIT, 0) };
+        }
+        Ok(false) => {}
+        Err(reason) => {
+            unsafe { nv_rs_bringup_note(pci, NOTE_GP106_MCLK_REFUSE, reason) };
+        }
+    }
     match gp106_boost_admitted(profile.id, use_pmu, use_prom, use_boost) {
         Ok(true) => {
             unsafe { nv_rs_bringup_note(pci, NOTE_GP106_BOOST_ADMIT, 1) };

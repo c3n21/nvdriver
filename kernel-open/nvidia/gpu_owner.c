@@ -107,6 +107,10 @@ static bool gp106_boost = false;
 module_param(gp106_boost, bool, 0400);
 MODULE_PARM_DESC(gp106_boost, "Lab: on GP106 with gp106_pmu=1 and gp106_vbios_prom=1, boost core clocks to stock P0 via PMU (default: 0)");
 bool nv_rs_gp106_boost(void) { return gp106_boost; }
+static bool gp106_mclk = false;
+module_param(gp106_mclk, bool, 0400);
+MODULE_PARM_DESC(gp106_mclk, "Lab: on GP106 with gp106_pmu=1 and gp106_vbios_prom=1, enable the M7C MCLK SEQ execution framework (default: 0)");
+bool nv_rs_gp106_mclk(void) { return gp106_mclk; }
 static bool gp106_msi = false;
 module_param(gp106_msi, bool, 0400);
 MODULE_PARM_DESC(gp106_msi, "GP106: arm an MSI vector for engine non-stall RM events and GR stall service (default: 0)");
