@@ -49,12 +49,35 @@ just before each post (to be attributed). This is the post-boot PMGR order that 
 offline; it still has to be matched against the m5b/m5b2/m5b3 REA (BOARDOBJ_GRP_CMD layout, PMGR_LOAD) before any
 implementation.
 
+## PMU SEQ scripts (unit 0x02) and the memory-clock switch [T]
+
+Each init posts five unit-0x02 commands on the 0x10a4a0 queue (payload `01 02 00 00 1b …`, the dword at payload
++0x18 is the script length, +0x1c = 0x38). The script itself is in the super-surface at +0x206f60 (as in #476),
+read here from the BAR3 image at post time (`tools/gp106/seq_dump.py`; scripts saved next to the trace in `seq/`,
+not in the repo). Lengths per init: 0x2d8/0x288, 0x2c4, 0x498/0x488/0x490, 0x404, 0x2c4.
+
+The `cuda` phase has one extra script (36.27 s, seq 40, 0x31c bytes): [I] the P8 -> P0 memory-clock switch. It is a
+stream of `(size << 16) | opcode` records. Observed opcodes, semantics [I] from the arguments:
+
+| Opcode | Arguments seen | Reading |
+|---|---|---|
+| 0x21 | (reg, value) pairs | register write list: FBPA `0x9a0xxx` (refresh/timing `0x9a0910/0x9a0914`, GDDR5 MRS through `0x9a0200 = 0x828f1000 / 0x028f1000`, `0x9a0090`, `0x9a0824`), PLL `0x1320xx` (REFMPLL/DRAMPLL coefficients) and `0x1373xx` |
+| 0x2e | 0x3e8, 0x7d0 | delay (µs?) |
+| 0x15 | reg, mask 0xf, value, timeout 0x7a120 | poll, e.g. `0x900974 + 0x4000*i` for 3 FBPs |
+| 0x13 | 0x12c | wait |
+| 0x0b, 0x20, 0x22, 0x34, 0x14, 0x16 | small immediates | control / end (0x16 last) |
+
+This script is an output of RM's script builder for this board (VBIOS memory clock/timing tables, M token; see
+m7a-mclk-rea.md). It is **not** to be replayed as captured bytes: it is the bit-exact oracle for implementing the
+builder from the REA (T-M7B), and each opcode's meaning must still be confirmed against the 580 builder functions.
+
 ## Reproduce
 
 ```sh
 T=~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1/mmiotrace.txt
 python3 tools/gp106/mmiotrace_analyze.py phases $T
 python3 tools/gp106/fbq_decode.py $T 0x81000000 0x7010012200 0x701000a200 > fbq.txt
+mkdir -p seq && python3 tools/gp106/seq_dump.py $T seq
 ```
 
 ## Next
