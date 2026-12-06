@@ -16,7 +16,9 @@ pub fn parse_header(
     if !(0x40..=0x43).contains(&version) {
         return Ok(NvStatus(0x40));
     }
-    output.fill(0);
+    for b in output.iter_mut() {
+        *b = core::hint::black_box(0);
+    }
     let base_bytes = if version == 0x43 { 53 } else { 23 };
     let Some(base) = data.get(offset..offset.saturating_add(base_bytes)) else {
         return Ok(NvStatus(0x37));
@@ -61,9 +63,14 @@ pub fn parse_header(
         if position + bytes > needed {
             break;
         }
-        let mut scalar = [0; 4];
-        scalar[..bytes].copy_from_slice(&input[position..position + bytes]);
-        *value = u32::from_le_bytes(scalar);
+        // Fixed-size reads: a variable-length byte copy here is lowered to memcpy, which the
+        // kernel object cannot link.
+        let at = |i: usize| u32::from(core::hint::black_box(input[position + i]));
+        *value = match bytes {
+            1 => at(0),
+            2 => at(0) | (at(1) << 8),
+            _ => at(0) | (at(1) << 8) | (at(2) << 16) | (at(3) << 24),
+        };
         position += bytes;
     }
     put(output, 0, values[1]);
