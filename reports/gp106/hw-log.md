@@ -204,3 +204,8 @@ Each entry is written before the run and completed after it.
 - Result tlb611: all steps rc=0, vm_exit=0, taint 14336 before/after, host_after=ok. CUDA verified, fp32 3724.2 GFLOPS
   (regress-0806: 3735.8, noise), DRAM 16.42 GB/s, rmmod rc 0; cuda_basic transcript unchanged in size (616 lines).
   No regression from #611. Its effect on CUDA start latency is not measurable from this capture (no timestamps).
+
+## 2026-12-06 — T-M10A stress-arm smoke (stress arm), label m10-smoke
+- gp106/dev 4c119a30 (stress harness merged 4c119a30). LAB_STRESS="cycles=2 minutes=3 processes=2",
+  modparams gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1. Pre-checks: taint 14336, no D-state tasks. Purpose: validate the
+  harness and the refactored rust load/bind functions before a long soak.
