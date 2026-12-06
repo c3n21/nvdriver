@@ -254,3 +254,9 @@ Each entry is written before the run and completed after it.
   027f=-5; 00d3=0x40 (cleanup INVALID_STATE), 00d4=0x3871, 00d5=0, 0035=0. The 0x26 upload fails in transport, and the
   cleanup that would allow the plain-PMU retry also fails, so by design (cleanup failure = fatal) no fallback happens and
   the runtime stays down. gp106_pmu_power=1 remains unusable; power+boost run not attempted (batch stopped).
+
+## 2026-12-06 — regress-m5d (rust, boost + MSI + Gen3, no power telemetry): PASS
+- Lab report PASS: host clean, CUDA verified, fp32 3725 GFLOPS (SM probe 1506.0 MHz), Gen3 h2d 11.16 / d2h 8.84 GB/s,
+  kernel_copy 16.418 GB/s, control replies 17/162 (all known, 0 new). **cuda_basic ioctl sequence: 0 step differences
+  from stock** (MSI removed the 8 polls, the last CUDA-path divergence). T-M5D's reworked boost path does not regress the
+  standard configuration; only gp106_pmu_power=1 is broken (T-M5E).
