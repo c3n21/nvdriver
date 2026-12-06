@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06: user decision: do NOT apply for OpenAI Daybreak. pi gets tooling/analysis tasks only (no 580 reverse engineering); REA-heavy work goes to antigravity or the orchestrator.
+
 - 2026-12-06 ~08:45: antigravity 'Individual quota reached' (resets ~13:00) during T-M7B round 4 (ctx_26c4b12697c3 stopped; worktree gp106-m7b-builder-2 kept; retry task_f45518fb0252 after the reset). T-M5B4 (ctx_95bc0cab826b) also stopped on the quota with nothing committed; retry task_c9e653e700c8 in worktree gp106-m5b4-pmgr-parity after the reset. pi: blocked for REA-heavy work by its provider's content filter pending the user's decision.
 
 - 2026-12-06: pi's T-M7B round 4 was stopped by OpenAI's content filter ('flagged for possible cybersecurity risk'; suggests applying for Daybreak access — the user's decision). Not rephrased to evade the filter. Round 4 handed to antigravity (ctx_26c4b12697c3, same worktree). pi's remaining eligibility for REA-heavy tasks is uncertain until the user decides.
