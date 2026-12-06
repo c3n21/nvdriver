@@ -83,6 +83,48 @@ pub const fn gp106_power_admitted(
     gp106_boost_admitted(chip, gp106_pmu, gp106_vbios_prom, gp106_pmu_power)
 }
 
+/// Runtime start may be retried only after the previous cycle was restored.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmuRunError {
+    Fallback(i32),
+    /// A failed power stage must not be retried in another optional session.
+    PowerFallback(i32),
+    Fatal(i32),
+}
+
+impl PmuRunError {
+    pub const fn after_start_failure(error: i32, power: bool, restored: Result<(), i32>) -> Self {
+        match restored {
+            Err(cleanup) => Self::Fatal(cleanup),
+            Ok(()) if power => Self::PowerFallback(error),
+            Ok(()) => Self::Fallback(error),
+        }
+    }
+}
+
+impl From<i32> for PmuRunError {
+    fn from(error: i32) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn gp106_power_retry_requires_verified_restore() {
+    assert_eq!(
+        PmuRunError::after_start_failure(-5, true, Ok(())),
+        PmuRunError::PowerFallback(-5)
+    );
+    assert_eq!(
+        PmuRunError::after_start_failure(-5, true, Err(-110)),
+        PmuRunError::Fatal(-110)
+    );
+    assert_eq!(
+        PmuRunError::after_start_failure(-5, false, Ok(())),
+        PmuRunError::Fallback(-5)
+    );
+}
+
 /// NVIDIA firmware packs and the chip-specific NVDEC LS records in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PmuFirmwareSet {

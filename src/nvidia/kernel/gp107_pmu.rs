@@ -121,6 +121,7 @@ const GATING_REGISTERS: [u32; 4] = [
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum StartError {
     Init(i32),
+    Power(i32),
     Stop(i32),
 }
 
@@ -132,6 +133,10 @@ pub(super) fn errno(status: NvStatus) -> i32 {
         NvStatus::INSUFFICIENT_RESOURCES => -12,
         _ => -5,
     }
+}
+
+fn clock_init_error(status: NvStatus) -> StartError {
+    StartError::Init(errno(status))
 }
 
 fn prepare(
@@ -233,6 +238,7 @@ pub(super) struct PowerMonitor {
     pub(super) status_buf: ImageBuffer,
     pub(super) chan_mask: u32,
     pub(super) total_mask: u32,
+    loaded: bool,
 }
 
 struct RuntimeClockData {
@@ -549,7 +555,8 @@ impl BoardGroups {
         &self,
         io: &mut PmuIo<'_, '_>,
         transport: &mut pmu_fbq::Transport,
-    ) -> Result<ClockTables<'_>, NvStatus> {
+        stage_power: impl FnOnce(&mut PmuIo<'_, '_>, &mut pmu_fbq::Transport) -> Result<(), StartError>,
+    ) -> Result<ClockTables<'_>, StartError> {
         let clock = &self.clock;
         let mut rest = clock.groups.bytes();
         for (index, group) in VFE_GROUPS.iter().enumerate() {
@@ -564,9 +571,12 @@ impl BoardGroups {
                 group.scratch,
                 payload,
                 0x4c47_0197 + index as u32,
-            )?;
+            )
+            .map_err(clock_init_error)?;
         }
-        self.load_voltage(io, transport)?;
+        // Trace 1: initial VFE groups, PMGR classes/GPIO, then VOLT/THERM/CLK.
+        stage_power(io, transport)?;
+        self.load_voltage(io, transport).map_err(clock_init_error)?;
         for (index, group) in THERMAL_GROUPS.iter().enumerate() {
             let (payload, tail) = rest.split_at(group.bytes);
             rest = tail;
@@ -579,7 +589,8 @@ impl BoardGroups {
                 group.scratch,
                 payload,
                 0x4c47_019f + index as u32,
-            )?;
+            )
+            .map_err(clock_init_error)?;
         }
         let mut fll = None;
         let mut vf_points = None;
@@ -595,9 +606,10 @@ impl BoardGroups {
                 group.scratch,
                 payload,
                 0x4c47_0190 + u32::from(group.class),
-            )?;
+            )
+            .map_err(clock_init_error)?;
             if group.class == 5 {
-                Self::load_vin(io, transport)?;
+                Self::load_vin(io, transport).map_err(clock_init_error)?;
             }
             match group.class {
                 4 => fll = Some(payload),
@@ -606,8 +618,8 @@ impl BoardGroups {
             }
         }
         Ok(ClockTables {
-            fll: fll.ok_or(INVALID_STATE)?,
-            points: vf_points.ok_or(INVALID_STATE)?,
+            fll: fll.ok_or(clock_init_error(INVALID_STATE))?,
+            points: vf_points.ok_or(clock_init_error(INVALID_STATE))?,
             rom: &clock.rom.bytes()[..clock.rom_len],
             pointers: clock.pointers,
             is_gp106: clock.is_gp106,
@@ -967,7 +979,14 @@ impl BoardGroups {
         note: u32,
     ) -> Result<(), NvStatus> {
         use pmu_fbq::{Io, Queue};
-        io.surface_write(offset, group)?;
+        let written = io.surface_write(offset, group);
+        if note == 0x4c47_0271 {
+            io.note(
+                0x4c47_027d,
+                written.as_ref().err().map_or(0, |status| status.0),
+            );
+        }
+        written?;
         // All Pascal board-object units use the _nv012207rm envelope.
         let mut request = pmu_volt::build_volt_boardobjgrp_set_rpc(class);
         request[1] = unit;
@@ -1137,6 +1156,8 @@ impl Session {
         &mut self,
         aperture: &mut Aperture<'_>,
         board: &BoardGroups,
+        power_gpu_id: Option<u32>,
+        power: &mut Option<PowerMonitor>,
     ) -> Result<RuntimeClock, StartError> {
         let mut io = PmuIo {
             aperture,
@@ -1156,10 +1177,13 @@ impl Session {
             board,
             &mut vfe_touched,
             &mut hardware_touched,
+            (power_gpu_id, power),
         );
         match result {
             Ok(clock) => Ok(clock),
-            Err(error) => {
+            Err(StartError::Power(error)) => Err(self.power_start_failed(aperture, error)),
+            Err(StartError::Stop(error)) => Err(StartError::Stop(error)),
+            Err(StartError::Init(error)) => {
                 // Always log the original error before cleanup so a cleanup
                 // failure (0x4c47_01b6) cannot hide it.
                 io.note(0x4c47_01b5, error as u32);
@@ -1207,19 +1231,31 @@ impl Session {
             saved_gating: self.gating,
             clock: LinuxClock,
         };
-        let result = Self::configure_gp106_power(&mut io, &mut self.transport, gpu_id);
-        match result {
-            Ok(power) => Ok(power),
-            Err(error) => {
-                io.note(0x4c47_027f, error as u32);
-                self.reset_on_stop = self.transport.has_failed();
-                Err(StartError::Init(error))
-            }
+        let result =
+            Self::stage_gp106_power(&mut io, &mut self.transport, gpu_id).and_then(|mut power| {
+                Self::load_gp106_power(&mut io, &mut self.transport, &mut power)?;
+                Ok(power)
+            });
+        result.map_err(|error| self.power_start_failed(aperture, error))
+    }
+
+    fn power_start_failed(&mut self, aperture: &mut Aperture<'_>, error: i32) -> StartError {
+        unsafe {
+            super::nv_rs_bringup_note(
+                aperture.guard.pci_token(),
+                0x4c47_027e,
+                u32::from(self.transport.has_failed()),
+            );
         }
+        // An incomplete PMGR configuration can also prevent graceful PMU detach
+        // without poisoning the FBQ. Use the existing verified partial-start reset
+        // with ACR and framebuffer backing still owned. No runtime is published yet.
+        self.reset_on_stop = true;
+        StartError::Power(error)
     }
 
     #[inline(never)]
-    fn configure_gp106_power(
+    fn stage_gp106_power(
         io: &mut PmuIo<'_, '_>,
         transport: &mut pmu_fbq::Transport,
         gpu_id: u32,
@@ -1262,8 +1298,19 @@ impl Session {
                 [..gp106_pmgr::SS_SIZE_PWR_EQUATION_SET])
                 .try_into()
                 .map_err(|_| -22)?;
-            gp106_pmgr::serialize_pmgr_pwr_equation_group_from_rom(rom, pointers, arr)
-                .map_err(|e| errno(e.status()))?;
+            gp106_pmgr::serialize_pmgr_pwr_equation_group_from_rom(rom, pointers, arr).map_err(
+                |e| {
+                    io.note(0x4c47_0278, e.status().0);
+                    errno(e.status())
+                },
+            )?;
+            io.note(0x4c47_0278, 0);
+            io.note(0x4c47_0279, arr.len() as u32);
+            // High 32 bits of FNV-1a-64, a lightweight diagnostic for this upload.
+            let hash = arr.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            io.note(0x4c47_027a, (hash >> 32) as u32);
         }
         BoardGroups::upload_group(
             io,
@@ -1275,7 +1322,10 @@ impl Session {
             &buf[..gp106_pmgr::SS_SIZE_PWR_EQUATION_SET],
             0x4c47_0271,
         )
-        .map_err(errno)?;
+        .map_err(|status| {
+            io.note(0x4c47_027b, status.0);
+            errno(status)
+        })?;
 
         // 3. Class 0x27 (PWR_DEVICE).
         {
@@ -1336,6 +1386,21 @@ impl Session {
             }
         }
 
+        Ok(PowerMonitor {
+            status_buf: ImageBuffer::allocate(gp106_pmgr::SS_SIZE_PWR_MONITOR_STATUS)?,
+            chan_mask,
+            total_mask,
+            loaded: false,
+        })
+    }
+
+    #[inline(never)]
+    fn load_gp106_power(
+        io: &mut PmuIo<'_, '_>,
+        transport: &mut pmu_fbq::Transport,
+        power: &mut PowerMonitor,
+    ) -> Result<(), i32> {
+        use pmu_fbq::Queue;
         // 6. op = 2 (PMGR_LOAD, patch_mask = 0).
         {
             let mut load = gp106_pmgr::build_pmgr_load_rpc();
@@ -1348,16 +1413,14 @@ impl Session {
             }
         }
 
-        let status_buf = ImageBuffer::allocate(gp106_pmgr::SS_SIZE_PWR_MONITOR_STATUS)?;
-        let mut power = PowerMonitor {
-            status_buf,
-            chan_mask,
-            total_mask,
-        };
-        if let Ok(Some(mw)) = Self::poll_gp106_power_inner(io, transport, &mut power) {
+        power.loaded = true;
+        if let Some(mw) = Self::poll_gp106_power_inner(io, transport, power).map_err(|status| {
+            io.note(0x4c47_027c, status.0);
+            errno(status)
+        })? {
             io.note(0x4c47_0276, mw);
         }
-        Ok(power)
+        Ok(())
     }
 
     #[inline(never)]
@@ -1410,7 +1473,10 @@ impl Session {
     }
 
     #[inline(never)]
-    pub(super) fn stop_gp106_power(&mut self, aperture: &mut Aperture<'_>) {
+    pub(super) fn stop_gp106_power(&mut self, aperture: &mut Aperture<'_>, power: PowerMonitor) {
+        if !power.loaded || self.reset_on_stop {
+            return;
+        }
         use pmu_fbq::Queue;
         let mut io = PmuIo {
             aperture,
@@ -1497,13 +1563,29 @@ impl Session {
         board: &BoardGroups,
         vfe_touched: &mut bool,
         _hardware_touched: &mut bool,
-    ) -> Result<RuntimeClock, i32> {
-        let tables = board.load_tables(io, transport).map_err(errno)?;
-        let mut status = ImageBuffer::allocate(gp107_clock_points::STATUS_BYTES)?;
-        gp107_clock_points::serialize_status(tables.points, status.bytes_mut()).map_err(errno)?;
+        (power_gpu_id, power): (Option<u32>, &mut Option<PowerMonitor>),
+    ) -> Result<RuntimeClock, StartError> {
+        let tables = board.load_tables(io, transport, |io, transport| {
+            if let Some(gpu_id) = power_gpu_id {
+                *power = Some(
+                    Self::stage_gp106_power(io, transport, gpu_id).map_err(StartError::Power)?,
+                );
+            }
+            Ok(())
+        })?;
+        // LOAD follows the clock tables, before enabling our runtime clock
+        // control. A power failure must not require clock RPCs to roll back.
+        if let Some(power) = power.as_mut() {
+            Self::load_gp106_power(io, transport, power).map_err(StartError::Power)?;
+        }
+        let mut status =
+            ImageBuffer::allocate(gp107_clock_points::STATUS_BYTES).map_err(StartError::Init)?;
+        gp107_clock_points::serialize_status(tables.points, status.bytes_mut())
+            .map_err(clock_init_error)?;
         *vfe_touched = true;
-        BoardGroups::set_vfe_active(io, transport, true).map_err(errno)?;
-        Self::apply_runtime_clock(io, transport, board, &tables, status.bytes_mut()).map_err(errno)
+        BoardGroups::set_vfe_active(io, transport, true).map_err(clock_init_error)?;
+        Self::apply_runtime_clock(io, transport, board, &tables, status.bytes_mut())
+            .map_err(clock_init_error)
     }
 
     #[inline(never)]
@@ -2207,6 +2289,8 @@ impl PmuIo<'_, '_> {
         let idle = super::read_pri_status(self.aperture.guard, pmu_ls_start::IDLESTATE)
             .map_err(|_| IO_ERROR)?;
         if irq_mask & pmu_ls_start::IRQMCLR_ALL != 0 || idle & 0xffff != 0 {
+            self.note(0x4c47_00d4, irq_mask);
+            self.note(0x4c47_00d5, idle);
             return Err(INVALID_STATE);
         }
         Ok(())
