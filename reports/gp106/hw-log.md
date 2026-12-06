@@ -260,3 +260,7 @@ Each entry is written before the run and completed after it.
   kernel_copy 16.418 GB/s, control replies 17/162 (all known, 0 new). **cuda_basic ioctl sequence: 0 step differences
   from stock** (MSI removed the 8 polls, the last CUDA-path divergence). T-M5D's reworked boost path does not regress the
   standard configuration; only gp106_pmu_power=1 is broken (T-M5E).
+
+## 2026-12-06 — m5g-power-only (instrumented power-only run), gp106/dev 129339cb
+- Purpose: capture the T-M5G notes (4c470287..028e, 4c4702a6/a7) at the PMGR 0x26 failure and in rollback. Expected guest
+  failure (power path); host safety via run.sh. Pre-checks: taint 14336, no D-state tasks.
