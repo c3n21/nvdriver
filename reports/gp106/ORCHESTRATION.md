@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06: user switched the Antigravity account. antigravity: T-M7C resumed (ctx_b0e210c7934e) and T-M7B round 4 (ctx_c3f4eed26ace). T-M5B4 retired: T-M5C (merged 270a67da) matches all four uploaded PMGR classes; only the 0x29 policy class remains, withheld by design. Merged T-M5C after resolving conflicts with T-M2M. m10-soak-1 PASS. batch-0806 running (clock probe, MSI A/B, power telemetry).
+
 - 2026-12-06 ~15:15: antigravity 'Individual quota reached' again (resets ~19:30) during T-M5C and T-M7C. T-M5C handed to pi for build/gate completion only (ctx_31708c3f26a1, worktree gp106-m5c-power; no new REA). T-M7C stopped with 8 uncommitted files (worktree gp106-m7c-mclk-framework; retry task_e053bbb93f9d with antigravity after the reset). Merged T-M10C lab report (cda9e530), T-M2N LNKCAP analysis (e7d3384f), T-M10D batch runner (e31c0173).
 
 - 2026-12-06 afternoon: merged T-M10A stress harness (4c119a30; smoke passed on the card, summarizer fix ed6a36ea), T-M10B clock probe (3e8589a2; hardware runs queued after the soak), T-M2M MSI (834102e4, gp106_msi=1; gate green; CE status&enable per _nv039825rm spot-checked; hardware A/B queued). T-M10C lab report back to pi for a floor fix (ctx_af3b636b3f06). antigravity: T-M5C (ctx_50d53df1048b) and T-M7C (ctx_932dd671fc6f). Card: m10-soak-1 running; then clock probe (stock + rust), then MSI A/B.
