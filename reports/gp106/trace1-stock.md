@@ -116,6 +116,9 @@ Register reads by stock (capture 1 unless noted). Stable across all four inits u
 | `0x12006c` (LTC count word) | `0x6` | m2g (as fixtured) |
 | `0x17e3f4` (comptag geometry) | `0x221b000c` | m2g (synthetic was `0x401c0002`) |
 | `0x2a78` (fault buffer entries) | `0x1200` | m2g (synthetic was `0x1000`) |
+| `0x2008` | `0x1000` | m2g placement chain |
+| `0x104028` | `0x7` | m2g placement chain |
+| `0x100a0c`, `0x100e34`, `0x100e48` | not read by stock on GP106 | the oracle's chain keys come from the V100 fixture |
 | `0x9a0590` (RAM type producer) | `0x3000204` | m2g DRAM-extra branch, m7a |
 | `0x9a0200` | `0x28f9800` (24 reads), `0x28f1000` (5) | m7a (MRS-related; values before/after the switch) |
 | `0x9a0204` | `0x266a000` | m2g/m7a |

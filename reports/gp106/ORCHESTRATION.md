@@ -12,7 +12,7 @@ Update this file at every checkpoint.
 | Worker | Orca agent id | Availability | Notes |
 |---|---|---|---|
 | Antigravity (Hydrogen) | `antigravity` | UNAVAILABLE 2026-12-06 00:57 ('Individual quota reached', resets ~03:51). T-M9D not started (worktree gp106-m9d-wiring clean); retry task_319af85074cc after the reset | CLI at /etc/profiles/per-user/zhifan/bin/antigravity; hits an 'Individual quota reached' limit (~40 min reset seen 17:49) |
-| pi (ChatGPT Plus) | `pi` | UNAVAILABLE since 2026-12-06 ~00:00 (Codex usage limit, hit during T-M9B; earlier limit reset ~4 h). Dispatch ctx_d463a6853861 stopped, worktree kept | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
+| pi (ChatGPT Plus) | `pi` | UNAVAILABLE since 2026-12-06 ~00:00 (Codex usage limit; user: resets ~03:30). T-M7B queued for it (worktree gp106-m7b-mclk-builder). Dispatch ctx_d463a6853861 stopped, worktree kept | CLI at /etc/profiles/per-user/zhifan/bin/pi; ChatGPT Plus limit hit 14:27 (~4 h reset) |
 | Claude (orchestrator) | — | AVAILABLE (17:39: new 5 h window, 4 % used, resets 22:30; weekly 61 %) | 2026-12-05 14:47: 5 h window 63 % used (resets 17:30 Europe/Rome), weekly 56 % (resets Mon 23:59). Remaining quota is reserved for review, validation and hardware runs. In-session Claude subagents hit the 5 h limit twice on 2026-12-05 (resumed with SendMessage after reset) |
 
 Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED before its reset time. When both external workers are unavailable, switch to SELF_EXECUTION and keep working.
@@ -108,7 +108,8 @@ Trace-driven (captures 1 and 2 done 2026-12-06, reports/gp106/trace1-stock.md; t
 - T-M5B4: attribute the super-surface data behind stock's PMGR (unit 0x18) commands (op 0 groups 0x2a/0x26/0x27/0x28/0x29, op 4, op 2, op 0 0x128, op 3) and decode it against m5b/m5b2/m5b3; produce the stock PMGR wire order + group contents as the oracle for gp106_pmu_power.
 - T-M9E: decode capture 2 (EVO core/head/SOR channel methods, DP AUX DPCD/EDID, link training, PLL/SOR registers) for DP-2 3440x1440; feed m9a's unknowns (0x610018 value, SUPERVISOR sequence, DCB port map vs DP-2).
 - T-M9D: retry (antigravity quota).
-- T-M2G/M2H checklists: read `mmiotrace_analyze.py checklist` output against each report.
+- T-M2G2: rerun check_gpu_memory_placement_binary's GP106 stages with stock's real register inputs (trace1-stock.md checklist table) instead of the synthetic fixture; the GR attribute/fault software inputs still need deriving. Goal: stock's internal/reserved split, i.e. the heap size fix.
+- T-M2H checklist: read the interrupt-leaf accesses in the cuda phase against m2h §5.
 
 - T-M7A: DISPATCHED to pi 2026-12-05 (ctx_098690a6cc91, worktree gp106-m7a-mclk-rea). Was: REA of 580's GP106 GDDR5 memory-clock switch (P8 -> P0, 405 -> 4004 MHz): the RM-built PMU SEQ scripts (_nv020145rm, _nv020830rm, _nv012781rm, _nv056272rm, _nv056274rm -> SEQ unit 0x02 at super-surface 0x206f60, per m6a-clock-rea.md §3), VBIOS memory clock/timing tables (P+0x04/P+0x08, M token), GDDR5 training. Analysis and plan first, as T-M6A was. Memory bandwidth is 11 % of stock, the largest remaining performance gap.
 - Interrupt latency: DISPATCHED as T-M2H.
