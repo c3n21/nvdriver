@@ -226,6 +226,43 @@ metric from successful verified baselines, matching error lines, and the
 first failed or interrupted step. Judge the run by `first_failure`, not the VM
 launcher exit code alone: a guest can power off cleanly after a test failure.
 
+## Batch runs
+
+Preview the [stock/Rust clock probe and MSI A/B plan](../../tools/gp106/vfio-lab/clock-msi.plan)
+from the repo root. Dry-run validates every line and prints both commands
+per run, without building a VM, checking the host, or writing results:
+
+```sh
+tools/gp106/vfio-lab/batch.sh --dry-run tools/gp106/vfio-lab/clock-msi.plan
+```
+
+Only after the usual lab preflight and hardware approval for **every** row,
+run the same command without `--dry-run`. Do not launch another lab run or
+batch on the host concurrently. Record hardware work in [hw-log.md](hw-log.md)
+by hand; the batch doesn't edit the tracked log.
+
+Each non-blank line is `<arm> <label> [KEY=VALUE ...]`. Arms are `stock`,
+`rust`, `trace`, and `stress`. Labels start with an ASCII letter or digit
+and may also contain `.`, `_`, and `-`. Quote values with spaces, for example
+`LAB_STRESS="cycles=10 minutes=30 processes=2"`. An unquoted `#` starts a
+comment; shell substitutions and expansions are never evaluated. Only
+`LAB_MODPARAMS`, `LAB_STRESS` (stress arm only), and `LAB_TIMEOUT` (positive
+whole seconds) are accepted, once per row. Omitted values use the runner's
+defaults, not the caller's environment or the previous row's settings.
+The example uses `pascal_link_train=3`: this unsigned parameter requests a
+PCIe generation (`0` disables the request); it is not a boolean.
+
+The batch prints its log path under `LAB_ROOT` (default
+`~/nvdriver-ref/lab-results`). Each row has a `run-NNNN/runner.log` and, on
+successful launcher return with a results directory, `lab-report.md` and
+`lab-report.json` in that directory. Stock reports compare their captures to
+themselves; the other arms use the reporter's default stock reference. The
+batch log contains one JSON entry per attempted row with the results path,
+verdict, available performance and clock numbers, and any stop reason.
+`run.sh` retains its existing safety checks. A refusal, VM or guest failure,
+post-run host anomaly, missing results, or report regression stops the batch
+with a nonzero exit; failed rows are never retried automatically.
+
 ## Trace analysis
 
 Run from the checkout with Python 3; all inputs are offline files. Keep the

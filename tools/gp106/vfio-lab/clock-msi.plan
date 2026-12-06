@@ -1,0 +1,7 @@
+# Clock probe: stock, then Rust at the VBIOS boost point.
+stock clock-probe
+rust clock-probe LAB_MODPARAMS="gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3"
+
+# MSI A/B: keep the rest of the Rust configuration the same.
+rust msi-off LAB_MODPARAMS="gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3 gp106_msi=0"
+rust msi-on LAB_MODPARAMS="gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3 gp106_msi=1"
