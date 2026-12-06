@@ -78,17 +78,21 @@ def read_smi(path):
     }
 
 
+def summarize(results):
+    return {
+        "baseline_probe": read_probe(results / "baseline.txt"),
+        "sustained_probe": read_probe(results / "clock-load.txt"),
+        "smi": read_smi(results / "smi-under-load.csv"),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path, help="one stock or Rust lab results directory")
     results = parser.parse_args().results
     if not results.is_dir():
         parser.error(f"not a results directory: {results}")
-    print(json.dumps({
-        "baseline_probe": read_probe(results / "baseline.txt"),
-        "sustained_probe": read_probe(results / "clock-load.txt"),
-        "smi": read_smi(results / "smi-under-load.csv"),
-    }, indent=2, sort_keys=True))
+    print(json.dumps(summarize(results), indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":

@@ -42,6 +42,11 @@ class StressSummaryTests(unittest.TestCase):
             self.write(f"{name}.txt", f"fp32_fma_GFLOPS {value}\nresult ok\n")
         report = self.summary()
         self.assertEqual(report["metrics"]["fp32_fma_GFLOPS"], {"min": 2, "median": 5, "max": 8})
+        self.assertEqual(report["single_process_minima"], {"fp32_fma_GFLOPS": 5})
+        self.assertEqual(report["parallel_samples"], {
+            "parallel-1-baseline.txt": {"fp32_fma_GFLOPS": 2},
+            "parallel-2-baseline.txt": {"fp32_fma_GFLOPS": 8},
+        })
         self.assertIsNone(report["first_failure"])
 
     def test_last_started_step_without_exit_is_a_failure(self):
