@@ -201,3 +201,6 @@ Each entry is written before the run and completed after it.
 - gp106/dev 6f6c726d: upstream #611 16c5d59b/de4822a7/3ddf1795 cherry-picked (wait for 0x100c80 bit 15
   PRI_FIFO_EMPTY set, as 580's _nv040663rm does: test ah,0x80 / je loop). Same modparams as regress-0806. Pre-checks:
   taint 14336, no D-state tasks; kernel gate passed (1016).
+- Result tlb611: all steps rc=0, vm_exit=0, taint 14336 before/after, host_after=ok. CUDA verified, fp32 3724.2 GFLOPS
+  (regress-0806: 3735.8, noise), DRAM 16.42 GB/s, rmmod rc 0; cuda_basic transcript unchanged in size (616 lines).
+  No regression from #611. Its effect on CUDA start latency is not measurable from this capture (no timestamps).
