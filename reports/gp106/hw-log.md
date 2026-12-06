@@ -244,3 +244,8 @@ Each entry is written before the run and completed after it.
   ok), 4c47027f=0xfffffffb (-5), 4c4700d3=0x40; the runtime never came up: nvidia-smi rc=6, cuda_basic rc=1, baseline
   rc=2, rmmod rc=1. Two defects: the power path fails (cause open), and its failure is not fail-safe (no fallback to
   the plain PMU session). Do not use gp106_pmu_power=1 until fixed (T-M5D).
+
+## 2026-12-06 — batch-m5d (T-M5D power fallback), gp106/dev 72bf8123
+- Runs: m5d-power-only (gp106_pmu_power=1 without boost), then m5d-power-boost (+gp106_boost=1). Pass criteria: CUDA and
+  rmmod work in both (a power failure must fall back to the plain PMU session); capture notes 0x4c470268..027f, 0269,
+  01d1, 0035, 00d3..00d5. Pre-checks: taint 14336, no D-state tasks.

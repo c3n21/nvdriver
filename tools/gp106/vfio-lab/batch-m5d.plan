@@ -1,0 +1,3 @@
+# T-M5D hardware check: power-only first (fallback must keep CUDA working), then power + boost.
+rust m5d-power-only LAB_MODPARAMS="gp106_pmu=1 gp106_vbios_prom=1 pascal_link_train=3 gp106_pmu_power=1"
+rust m5d-power-boost LAB_MODPARAMS="gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3 gp106_pmu_power=1"
