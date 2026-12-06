@@ -158,6 +158,37 @@ AGENTS.md §1.4 requires 36/36 before any hardware run. Closing the gap needs:
 2. The 580.178.04 package extracted locally, which supplies both the oracle binary and the PMU firmware source.
 3. The two reference source trees.
 
+## Under-load clock measurements (T-M10B)
+
+After the usual GP106 VFIO lab preflight and hardware approval, run the stock
+and Rust arms sequentially from the repo root, using the intended Rust clock
+policy (for example, `gp106_boost=1` to measure the VBIOS boost point):
+
+```sh
+tools/gp106/vfio-lab/run.sh stock m10b-clock
+LAB_MODPARAMS='gp106_boost=1' tools/gp106/vfio-lab/run.sh rust m10b-clock
+python3 tools/gp106/clock_summary.py /path/to/stock-results
+python3 tools/gp106/clock_summary.py /path/to/rust-results
+```
+
+- `baseline.txt` appends `sm_clock_mhz_min`, `sm_clock_mhz_median`,
+  `sm_clock_mhz_max`, and `probe_ms` after the existing benchmark output.
+  The probe measures cycles from `clock64()` against `%globaltimer` nanoseconds
+  over a register-only FP32 FMA window (~500 ms), after a warm-up window. It
+  combines blocks on the same SM and requires a valid sample from every SM.
+  `probe_ms` is the median SM measurement duration, not total runtime.
+- `clock-load.txt` reports the last window of `gp106_baseline --clock-load`,
+  which queues twenty ~500 ms windows (~10 s of compute). The guest samples
+  SM/memory clocks, power, temperature and active throttle masks via `nvidia-smi`
+  every 50 ms during this run. `smi-under-load.csv` can include startup/ramp
+  samples and is not synchronized to the final CUDA window.
+- Use the CUDA probe for the measured core clock, not the static `clock_khz`
+  attribute. The JSON summary keeps the two CUDA windows separate and reports
+  CSV counts and min/median/max for available fields plus counts by throttle
+  mask. Missing telemetry (especially in the Rust arm) is not zero; inspect
+  `smi-under-load.err` and step statuses in `lab.log` if evidence is missing.
+  The trace and stress arms skip this probe and sampling.
+
 ## Stability runs
 
 The `stress` arm uses the same zen guest kernel, firmware share and driver

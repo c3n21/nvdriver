@@ -11,6 +11,22 @@ run() { # run <name> <timeout_s> <cmd...>
     return $rc
 }
 
+clock_load() {
+    local sampler load_rc smi_rc
+    # Keep data and diagnostics separate, even when NVML cannot return some fields.
+    timeout --kill-after=2s 90s stdbuf -oL nvidia-smi \
+        --query-gpu=clocks.sm,clocks.mem,power.draw,temperature.gpu,clocks_throttle_reasons.active \
+        --format=csv -lms 50 >"$R/smi-under-load.csv" 2>"$R/smi-under-load.err" &
+    sampler=$!
+    run clock-load 60 gp106_baseline --clock-load
+    load_rc=$?
+    kill "$sampler" 2>/dev/null || true
+    wait "$sampler"
+    smi_rc=$?
+    log "step smi-under-load rc=$smi_rc (143 means sampler stopped by TERM)"
+    return "$load_rc"
+}
+
 capture() { # ioctl transcripts for tools/ioctl_capture/replay_diff.py
     for w in smi_L smi cuda_basic; do
         case $w in
@@ -106,7 +122,7 @@ pending = {}
 try:
     for i in range(1, int(sys.argv[1]) + 1):
         with (Path(sys.argv[2]) / f"parallel-{i}-baseline.txt").open("w") as output:
-            pending[i] = subprocess.Popen(["stdbuf", "-oL", "gp106_baseline", "20"],
+            pending[i] = subprocess.Popen(["stdbuf", "-oL", "gp106_baseline", "20", "--no-clock-probe"],
                                           stdout=output, stderr=subprocess.STDOUT)
     while pending:
         for i, worker in list(pending.items()):
@@ -144,14 +160,14 @@ stress_workload() {
     for ((i=1; i<=cycles; i++)); do
         stress_load "cycle-$i" &&
             stress_step "cycle-$i-smi_q" 90 nvidia-smi -q &&
-            stress_step "cycle-$i-baseline" 300 stdbuf -oL gp106_baseline 20 &&
+            stress_step "cycle-$i-baseline" 300 stdbuf -oL gp106_baseline 20 --no-clock-probe &&
             stress_unload "cycle-$i" || return 1
     done
     stress_load sustained || return 1
     # M minutes of repeated verified workloads; the last iteration may finish after the deadline.
     deadline=$((SECONDS + minutes * 60))
     for ((i=1; SECONDS<deadline; i++)); do
-        stress_step "soak-$i-baseline" 300 stdbuf -oL gp106_baseline 20 || return 1
+        stress_step "soak-$i-baseline" 300 stdbuf -oL gp106_baseline 20 --no-clock-probe || return 1
     done
     stress_step parallel 300 "$BASH" -c 'stress_parallel "$1"' _ "$processes" || return 1
     stress_unload sustained
@@ -200,7 +216,7 @@ stock)
     run smi_q 60 nvidia-smi -q
     capture
     run smi_clocks 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE,SUPPORTED_CLOCKS
-    run baseline 300 gp106_baseline 20
+    run baseline 300 gp106_baseline 20 && clock_load
     run lspci_after 20 lspci -nnvvv -s "$BDF"
     run smi_after 60 nvidia-smi -q -d CLOCK,PERFORMANCE,POWER,TEMPERATURE
     ;;
@@ -230,7 +246,7 @@ trace)
     echo "MARK smi_power" >"$T/trace_marker"
     run smi_power 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
     echo "MARK cuda" >"$T/trace_marker"
-    run baseline 600 gp106_baseline 2
+    run baseline 600 gp106_baseline 2 --no-clock-probe
     echo "MARK smi_after" >"$T/trace_marker"
     run smi_after 120 nvidia-smi -q -d POWER,CLOCK,PERFORMANCE
     fi
@@ -273,7 +289,7 @@ rust)
     rust_bind_nodes
     run smi_q 90 nvidia-smi -q
     capture
-    run baseline 300 gp106_baseline 20
+    run baseline 300 gp106_baseline 20 && clock_load
     run lspci_after 20 lspci -nnvvv -s "$BDF"
     dmesg >"$R/dmesg-after-baseline.txt"
     umount /sys/module /proc/driver 2>/dev/null
