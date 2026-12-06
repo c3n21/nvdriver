@@ -45,3 +45,30 @@ No driver or safety-gate change without more evidence. Exact REA questions:
 For orchestrator only, after the full validation gate and explicit safety approval: do not repeat the identical power-only probe just to collect the same notes. On an instrumented disposable VFIO power-only pass capture `0x2a` retirement and `0x26` post index/seq/DMEM offset, the failing wait substep and `IRQSTAT/IRQMASK/IRQDEST`, MSGQ head/tail and last notification sequence/flags if received; capture IRQ/reset/DMACTL/idle around cleanup without treating read failure as safe. Stop on `00d3`/`0035=0`; only after verified cleanup expect `0269`, `01d1=1`, `0035=1`, CUDA and rmmod. Defer power+boost until the power-only run has a safe fallback.
 
 [H] In `reports/gp106/devshell`: clippy (`--workspace --all-targets -- -D warnings`), workspace tests, explicit VBIOS hash test with `20261205-130530-rust-m5-vbios-c/vbios-prom.rom`, `make modules`, and standalone module gate passed (IBT enforced, 1,016 B max stack). `cargo fmt --all -- --check` failed on pre-existing `gp106_mclk`/`gp106_pmgr` module ordering in `src/nvidia/src/gpu.rs`; not changed here. Full validation gate, hardware, and VMs were not run.
+
+## T-M5G: replacement-driver note decoder [A]
+
+Filter by PCI device. IDs below share prefix `0x4c47_`. Only GP106 PMGR board-group posts (`0x2a`, `0x26`, `0x27`, `0x28`) and the verified partial-start reset after a GP106 power-start failure are instrumented. No note or diagnostic readback can change a returned status or satisfy a safety gate. Snapshots are sequential reads, not atomic IRQ/queue state.
+
+| Note | Value |
+|---|---|
+| `0287` | Start of a GP106 PMGR RPC; value is its class. No start note if the preceding board-group surface write failed. |
+| `0288` | Attempt to publish LPQ head after staging and flush. Low byte = sequence; next byte = slot index; high 16 bits = DMEM heap offset. A `0289:02` means the head write returned an error and may still have reached the device. |
+| `0289` / `028a` | Step followed by value; see table below. An RPC ends at step `06` or `07`. |
+| `028b` | 1-based wait iteration count. Samples at the first and terminal iteration exits only; one sample if both are the same iteration. The last count is the total, including the terminal iteration. The extra IRQ poll after timeout is part of that terminal iteration. No sample means the RPC never entered reply wait. |
+| `028c` / `028d` or `028e` | Register address followed by raw value (`028d`) or signed two's-complement errno (`028e`); a refused/unavailable read is not zero. Each wait snapshot reads IRQSTAT (`10a008`), IRQMASK (`10a018`), IRQDEST (`10a01c`), CPUCTL (`10a100`, halt bit `0x10`), Falcon firmware mailbox (`10a040`, raw, no exit-code interpretation), service mailbox (`10a094`), EXTERR (`10a16c`), MSGQ head (`10a4c8`), and tail (`10a4cc`). |
+| `02a6` / `02a7` | Cleanup stage followed by result. `01`/`02`: before/after first `IRQMCLR`; `03`/`04`: before/after asserting ENGINE_RESET; `05`/`06`: before/after releasing ENGINE_RESET; `06`/`08`: before/after polling for DMACTL idle; `09`/`0a`: before/after second `IRQMCLR`. Before stages use value zero; after stages give zero or the actual step's status (mask: NV status; reset/poll: signed errno). Readback pairs use `028c`–`028e`: mask stages read IRQSTAT/IRQMASK/IDLESTATE; reset stages read ENGINE_RESET (`10a3c0`), DMACTL (`10a10c`), IRQMASK, and IDLESTATE (`10a04c`). The original writes, delay and poll limits, and independent final IRQMASK/IDLESTATE gate are unchanged. A missing later stage may indicate the original function exited early; continue to use `00d3`, `00d4`, `00d5` and `0035` for the actual cleanup disposition. |
+
+`0289` step values (hex); `028a` is the original NV status on error unless noted:
+
+| Steps | Meaning, in order |
+|---|---|
+| `02`, `03`, `04`, `06`, `07` | LPQ head write error; last reply-shaped envelope (low to high byte: unit, size, control, header seq); last reply notification (low bytes: notification seq, flags); outer transport error; inner RPC status. Missing `03`/`04` after completion means no reply-shaped element was seen. A raw header can be recorded before validation and is not proof of retirement. |
+| `10`–`14` | Initial IRQ poll error; deadline provider error; deadline reached (followed by final poll); final IRQ poll error; unexpected deadline status (outer result remains `NOT_SUPPORTED`). |
+| `20`–`27` | MSGQ head; empty-check tail; drain bound; slot tail; slot range check; head before surface read; element read; rejected-header tail write. |
+| `28`–`2f` | Zero unit; unsupported split message; body head; short-message tail write; short-message refusal; advancing tail; event timestamp; event handler. |
+| `30`–`35` | Missing, wrong, or already retired pending sequence; short copy-out; short caller buffer; normal copy-out; command head read; releasing DMEM. |
+| `40`–`48` | IRQ state mismatch; initial IRQSTAT, IRQMASK and IRQDEST reads; external-error dump, read and clear; marker mailbox read and clear. |
+| `49`–`51` | Halt handler; IRQ clear; queue not ready during recheck; MSGQ head, tail and IRQ re-raise; final IRQSTAT, IRQMASK and IRQDEST reads. |
+
+[H] The host test checks the raw reply encoding, the identified MSGQ-head failure and terminal wait observation after reply retirement. Workspace clippy (`-D warnings`), workspace tests, `make modules`, and the standalone module gate passed (IBT enforced, maximum stack 1,016 B). Workspace fmt reported only the same baseline `gpu.rs` ordering discrepancy noted above; no unrelated formatting change was made. Full validation gate, hardware, and VMs were not run.

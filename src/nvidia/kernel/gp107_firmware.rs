@@ -723,17 +723,73 @@ fn engine_pmc_mask(guard: &mut LockedGpuRegisters, engine: u32) -> Result<u32, i
     Err(-19)
 }
 
-fn reset_falcon(guard: &mut LockedGpuRegisters, base: u32) -> Result<(), i32> {
-    masked_write(guard, base + 0x3c0, 1, 1)?;
-    unsafe { nv_rs_os_busy_us(10) };
-    masked_write(guard, base + 0x3c0, 1, 0)?;
-    for _ in 0..1000 {
-        if read_pri_status(guard, base + 0x10c)? & 6 == 0 {
-            return Ok(());
-        }
-        unsafe { nv_rs_os_busy_us(10) };
+/// GP106 PMGR diagnostics are deliberately not inputs to the cleanup gate.
+#[inline(never)]
+fn pmgr_diag_read(guard: &mut LockedGpuRegisters, register: u32) {
+    let pci = guard.pci_token();
+    let (note, value) = match read_pri_status(guard, register) {
+        Ok(value) => (0x4c47_028d, value),
+        Err(error) => (0x4c47_028e, error as u32),
+    };
+    unsafe {
+        nv_rs_bringup_note(pci, 0x4c47_028c, register);
+        nv_rs_bringup_note(pci, note, value);
     }
-    Err(-110)
+}
+
+fn reset_falcon(guard: &mut LockedGpuRegisters, base: u32) -> Result<(), i32> {
+    reset_falcon_traced(guard, base, false)
+}
+
+#[inline(never)]
+fn pmgr_reset_snapshot(
+    guard: &mut LockedGpuRegisters,
+    base: u32,
+    stage: u32,
+    result: Result<(), i32>,
+) {
+    let pci = guard.pci_token();
+    unsafe {
+        nv_rs_bringup_note(pci, 0x4c47_02a6, stage);
+        nv_rs_bringup_note(pci, 0x4c47_02a7, result.err().unwrap_or(0) as u32);
+    }
+    for register in [base + 0x3c0, base + 0x10c, base + 0x018, base + 0x04c] {
+        pmgr_diag_read(guard, register);
+    }
+}
+
+fn reset_falcon_traced(guard: &mut LockedGpuRegisters, base: u32, trace: bool) -> Result<(), i32> {
+    if trace {
+        pmgr_reset_snapshot(guard, base, 0x03, Ok(()));
+    }
+    let asserted = masked_write(guard, base + 0x3c0, 1, 1);
+    if trace {
+        pmgr_reset_snapshot(guard, base, 0x04, asserted);
+    }
+    asserted?;
+    unsafe { nv_rs_os_busy_us(10) };
+    if trace {
+        pmgr_reset_snapshot(guard, base, 0x05, Ok(()));
+    }
+    let released = masked_write(guard, base + 0x3c0, 1, 0);
+    if trace {
+        pmgr_reset_snapshot(guard, base, 0x06, released);
+    }
+    released?;
+    // The post-release snapshot is also the pre-poll snapshot.
+    let ready = (|| {
+        for _ in 0..1000 {
+            if read_pri_status(guard, base + 0x10c)? & 6 == 0 {
+                return Ok(());
+            }
+            unsafe { nv_rs_os_busy_us(10) };
+        }
+        Err(-110)
+    })();
+    if trace {
+        pmgr_reset_snapshot(guard, base, 0x08, ready);
+    }
+    ready
 }
 
 fn bind_falcon_instance(guard: &mut LockedGpuRegisters, instance: u64) -> Result<(), i32> {
