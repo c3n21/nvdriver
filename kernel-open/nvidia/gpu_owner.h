@@ -83,6 +83,7 @@ bool nv_rs_gp106_vbios_prom(void);
 bool nv_rs_gp106_boost(void);
 bool nv_rs_gp106_msi(void);
 unsigned int nv_rs_gp102_events(void);
+bool nv_rs_gp106_pmu_power(void);
 void nv_rs_runtime_set_clock_available(struct nv_rs_pci *pci, bool available);
 bool nv_rs_runtime_clock_tick_due(struct nv_rs_pci *pci);
 bool nv_rs_runtime_get_clock_request(struct nv_rs_pci *pci, u32 *args);

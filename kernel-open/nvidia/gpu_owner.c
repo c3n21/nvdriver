@@ -115,6 +115,10 @@ static unsigned int gp102_events = 3;
 module_param(gp102_events, uint, 0444);
 MODULE_PARM_DESC(gp102_events, "GP106 MSI events mode when gp106_msi=1: bit 0 non-stall RM events, bit 1 PGRAPH stall service (default: 3; 0 = disabled)");
 unsigned int nv_rs_gp102_events(void) { return gp102_events; }
+static bool gp106_pmu_power = false;
+module_param(gp106_pmu_power, bool, 0400);
+MODULE_PARM_DESC(gp106_pmu_power, "Lab: on GP106 with gp106_pmu=1 and gp106_vbios_prom=1, enable monitor-only PMGR board-power telemetry (default: 0)");
+bool nv_rs_gp106_pmu_power(void) { return gp106_pmu_power; }
 static bool live_pci_irq = true;
 module_param(live_pci_irq, bool, 0444);
 MODULE_PARM_DESC(live_pci_irq, "Storm-guarded PCI IRQ arming in LiveEngine (default on; pass 0 to disable)");
