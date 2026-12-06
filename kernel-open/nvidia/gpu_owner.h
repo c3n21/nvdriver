@@ -81,6 +81,7 @@ bool nv_rs_gp107_pmu_runtime_clock_control(void);
 bool nv_rs_gp106_pmu(void);
 bool nv_rs_gp106_vbios_prom(void);
 bool nv_rs_gp106_boost(void);
+bool nv_rs_gp106_mclk(void);
 bool nv_rs_gp106_msi(void);
 unsigned int nv_rs_gp102_events(void);
 bool nv_rs_gp106_pmu_power(void);
