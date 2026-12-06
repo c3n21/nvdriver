@@ -1,0 +1,24 @@
+Task T-M9D: wire the GP106 EVO display topology into bring-up and the RM API, following the T-M9B wiring plan items 1 and 3 (reports/gp106/m9b-display-dcb.md). The producer from T-M9C (PascalEvoTopology::init_from_board, verified against 580 on the real board) and the query projection (PascalEvoDcb::control) are merged in gp106/dev (004a33cb). NO-LONG-COMMANDS MODE for cargo/make (the orchestrator builds); short targeted `cargo test -p nv-rs-core <filter>` runs are fine.
+
+## Scope
+1. Parse at capture. In src/nvidia/kernel/gp106_vbios.rs `capture_inner`, run the DCB selection, BoardOutputs::enumerate and PascalEvoTopology::init_from_board on the validated image only: successful image walk, matching PCI identity, correct translated base and DCB selection. The display IP comes from the hardware value 580 uses (NV_PDISP_FE_IP_VER 0x610018, masked as `_nv030825rm` does). If that read is not available at capture time, document where it is read and keep the topology unpublished until it is. Store the result in kernel-owned per-GPU state: a fully built view, published once, cleared on rollback, detach or replacement. No PROM bytes are kept after parsing.
+2. Serve at first open. Where rmapi_node.rs registers display controls (modeset_ffi::configure_live_display, under the RM API lock), route NV0073 0x0102/0x0107/0x0240/0x0250/0x0287 to PascalEvoDcb::control when the GPU is GP106 with a published topology and the EVO IP selector matches. Keep every other family, and GP106 without a topology, on today's path. Leave 0x0108 (connect state) and 0x0245 (EDID) unchanged: they need live HPD and AUX.
+3. Gate the whole slice behind gp106_vbios_prom=1, which already controls the PROM capture, so default behaviour is unchanged.
+4. Tests: a host test of the publish/clear lifecycle and the control routing, using a topology built from synthetic vectors. Mocks of the channel Engine trait must start from channel::NoEngine.
+
+## Rules
+- Orca worktree branched from gp106/dev. Commit on your branch, stage explicit paths only, never push.
+- AGENTS.md and CLAUDE.md are binding: REA-derived only; cite 580 addresses for any new hardware read; never present a simplification as derived.
+- Kernel constraints: stack frames ≤ 1024 B (keep big structures off the stack: allocate the topology in place in the per-GPU state, never return it by value through a deep call chain), no memcpy/memset (zeroed arrays as [core::hint::black_box(0u8); N]), no floating point. Any new #[no_mangle] nv_rs_* export must be added to the -u list in src/nvidia/Makefile.
+- SAFETY: offline only. No hardware, no /dev/nvidia*, no module loading, no sudo. Do not read ~/gp106-private-fw or ~/Downloads/github/open-1060.
+- Do not end your turn while a command is running: wait for every command to finish in the foreground before reporting.
+
+## Deliverables
+Code and tests, plus a short "Wiring" section appended to reports/gp106/m9c-display-topology.md, committed. Then worker_done with the commit id.
+
+## Rules (all tasks)
+- Orca worktree branched from gp106/dev. Commit on your branch, stage explicit paths only, never push. Do not end your turn while a command is running; wait for every command in the foreground. Finish with worker_done (commit id, results, open items).
+- AGENTS.md and CLAUDE.md are binding: REA-derived only; tag claims [D]/[E]/[A]/[O]/[T]/[I]; cite 580 addresses; never present a simplification as derived. Trace data is an oracle, never bytes to hard-code into the driver.
+- SAFETY: offline only. No hardware, no /dev/nvidia*, no module loading, no sudo. Do not read ~/gp106-private-fw or ~/Downloads/github/open-1060. Never commit VBIOS bytes, trace excerpts or captured scripts.
+- Kernel constraints for nv_rs_core/nv_rs_kernel: stack frames ≤ 1024 B (no large by-value structs or returns), no memcpy/memset (zeroed arrays as [core::hint::black_box(0u8); N]), no floating point. Channel Engine test mocks start from channel::NoEngine. Generated *_vectors.rs carry #[rustfmt::skip] on their tables. Run `nix develop ./reports/gp106/devshell -c cargo test -p nv-rs-core <filter>`, clippy and fmt before committing; ignored board tests too when you add them (env-var paths below).
+- Inputs: 580 object /home/zhifan/nvdriver-ref/stock-580.178.04/nv-kernel.o_binary (NV_KERNEL_O_BINARY / NV_RS_580_BINARY for the Unicorn tools); disassembly /tmp/claude-1000/-home-zhifan-Downloads-github-nvdriver/acc6ee33-f0ed-4976-87b2-6d33f546d416/scratchpad/nvk580.dis; board VBIOS (read only) /home/zhifan/nvdriver-ref/lab-results/20261205-130530-rust-m5-vbios-c/vbios-prom.rom; stock traces ~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1/ (init, power, CUDA; BAR0 0x81000000) and ~/nvdriver-ref/lab-results/20261206-010556-trace-stock-trace-2-modeset/ (display; BAR0 0x80000000). Start by reading reports/gp106/trace1-stock.md.

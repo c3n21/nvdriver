@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06 01:35: orchestrator usage nearly exhausted (user: 20% left). Self-dispatching scheduler started: reports/gp106/specs/dispatch-when-ready.sh (detached; log .git/gp106-dispatch.log) starts pi on T-M7B + T-M2G2 at 03:32 and antigravity on T-M5B4 + T-M9E + T-M9D at 03:53, from the specs in reports/gp106/specs/. Results land on their branches (gp106-m7b-builder-2, gp106-m2g2-heap-split, gp106-m5b4-pmgr-parity, gp106-m9e-display-trace, gp106-m9d-wiring-2); a later orchestrator session must review, build (make modules + kernel gate + ignored board tests) and merge them.
+
 - 2026-12-06 00:57: SELF_EXECUTION (both workers unavailable: pi usage limit since ~00:00, antigravity quota until ~03:51). Orchestrator runs the stock trace capture and its analysis. Return to delegation when a worker recovers. User (01:20): keep working on the workers' behalf until they return; pi resets ~03:30.
 
 ## Pending user decision
