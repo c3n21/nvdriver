@@ -44,6 +44,21 @@ BAR3 at 0x7010000000 (most of RM's writes, ~830 k per init).
 | 20.858 | 43 | op 0 | 0x128, total 0x88 |
 | 21.071 | 62 | op 3 | total 0x24 |
 
+Super-surface ranges written before each PMGR post (first init; `tools/gp106/pmgr_regions.py`; offsets from the
+super-surface base):
+
+| PMGR command | Data written since the previous post |
+|---|---|
+| op 0, 0x2a | +0x1b6e0..+0x1b704 |
+| op 0, 0x26 | +0x1b0d0..+0x1b104, +0x1b140..+0x1b150 |
+| op 0, 0x27 | +0x132b0..+0x132fc, +0x14680..+0x146a8, +0x14a70..+0x14a8c, 1 more |
+| op 0, 0x28 | +0x203b0..+0x20419, +0x20530..+0x20558, 24 more ranges |
+| op 0, 0x29 | +0x1bcf0..+0x1be10, 46 more ranges |
+| op 4 | none (payload carries the data) |
+| op 2 | none |
+| op 0, 0x128 | +0x38690..+0x386a0, +0x392a0..+0x392ac |
+| op 3 | none |
+
 [I] The op-0 commands carry little inline data; the group contents are presumably in super-surface regions written
 just before each post (to be attributed). This is the post-boot PMGR order that T-M5B3 could not establish
 offline; it still has to be matched against the m5b/m5b2/m5b3 REA (BOARDOBJ_GRP_CMD layout, PMGR_LOAD) before any
