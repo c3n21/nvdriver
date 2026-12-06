@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # One disposable GP106 VFIO guest run with host safety checks before and after.
-#   [LAB_MODPARAMS="a=1 b=2"] tools/gp106/vfio-lab/run.sh stock|rust LABEL [KERNEL_OPEN_DIR]
+#   [LAB_MODPARAMS="a=1 b=2"] tools/gp106/vfio-lab/run.sh stock|rust|trace|stress LABEL [KERNEL_OPEN_DIR]
+# Stress settings (optional): LAB_STRESS="cycles=3 minutes=5 processes=2"
 # Results: $LAB_ROOT/<timestamp>-<arm>-<label>/ (default LAB_ROOT=~/nvdriver-ref/lab-results).
 # Refuses to start unless both GPU functions are on vfio-pci, no QEMU is running and no NVIDIA task
 # is in D state. Never rebinds, resets or touches the GPU from the host side.
 set -euo pipefail
-arm=${1:?arm stock|rust}; label=${2:?label}
+arm=${1:?arm stock|rust|trace|stress}; label=${2:?label}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 kernel_open=${3:-$repo/kernel-open}
@@ -30,11 +31,16 @@ health
 vm=$(nix build "$here#$arm-vm" --no-link --print-out-paths)
 res=$root/$(date +%Y%m%d-%H%M%S)-$arm-$label
 mkdir -p "$res"
-printf '%s\n' "${LAB_MODPARAMS:-}" >"$res/modparams"   # read by the guest (rust arm)
+printf '%s\n' "${LAB_MODPARAMS:-}" >"$res/modparams"   # read by the rust and stress guests
+if [ "$arm" = stress ]; then
+    printf '%s\n' "${LAB_STRESS-cycles=3 minutes=5 processes=2}" >"$res/LAB_STRESS"
+fi
 {
     echo "arm=$arm label=$label vm=$vm"
     echo "taint_before=$(cat /proc/sys/kernel/tainted)"
-    [ "$arm" = rust ] && echo "module_sha256=$(sha256sum "$kernel_open/nvidia_rs.ko" | cut -d' ' -f1)"
+    if [[ $arm = rust || $arm = stress ]]; then
+        echo "module_sha256=$(sha256sum "$kernel_open/nvidia_rs.ko" | cut -d' ' -f1)"
+    fi
     echo "git=$(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet || echo -dirty)"
 } >"$res/host.txt"
 

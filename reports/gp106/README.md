@@ -158,6 +158,43 @@ AGENTS.md §1.4 requires 36/36 before any hardware run. Closing the gap needs:
 2. The 580.178.04 package extracted locally, which supplies both the oracle binary and the PMU firmware source.
 3. The two reference source trees.
 
+## Stability runs
+
+The `stress` arm uses the same zen guest kernel, firmware share and driver
+node mappings as `rust`. Use the usual lab preflight and hardware approval;
+`run.sh` still refuses to start unless both functions are on vfio-pci, no QEMU
+is running, and no NVIDIA/QEMU/VFIO task is in D state. From the repo root:
+
+```sh
+LAB_STRESS='cycles=10 minutes=30 processes=2' LAB_TIMEOUT=10800 LAB_MODPARAMS='pascal_link_train=3' tools/gp106/vfio-lab/run.sh stress m10-smoke
+python3 tools/gp106/stress_summary.py /path/to/results-directory
+```
+
+Unset `LAB_STRESS` defaults to `cycles=3 minutes=5 processes=2`. Use positive
+integers without leading zeros in the displayed order (cycles/minutes up to
+9999, processes up to 99); the settings are saved verbatim as `LAB_STRESS` in
+the printed results directory. Each parallel process allocates hundreds of
+MiB of guest RAM and VRAM, so keep concurrency within both memory budgets.
+`LAB_TIMEOUT` is the whole-VM timeout in seconds (default 900); allow time for
+boot, all cycles, the soak, the parallel run and shutdown. Individual steps
+have their own timeout regardless of this setting.
+
+Each cycle loads and binds the module, runs `nvidia-smi -q` and a verified
+CUDA baseline, then unbinds and unloads it. A final load runs the baseline
+repeatedly for at least the requested soak duration (the last iteration may
+finish after the deadline), followed by concurrent baselines and teardown.
+The guest stops on the first failure, including a timeout or detected kernel
+fault, and does not attempt another driver operation after that failure.
+`lab.log` records step starts and exits; per-step `.txt`, `.dmesg` and `.notes`
+files contain command output, the kernel log delta and bring-up notes.
+Parallel baselines also get separate output files. If the guest hangs or
+panics before collecting a delta, consult `serial.log` and `host.txt`.
+
+The JSON summary reports cycle status, min/median/max for each GB/s and GFLOPS
+metric from successful verified baselines, matching error lines, and the
+first failed or interrupted step. Judge the run by `first_failure`, not the VM
+launcher exit code alone: a guest can power off cleanly after a test failure.
+
 ## Trace analysis
 
 Run from the checkout with Python 3; all inputs are offline files. Keep the
