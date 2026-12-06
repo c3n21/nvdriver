@@ -249,3 +249,8 @@ Each entry is written before the run and completed after it.
 - Runs: m5d-power-only (gp106_pmu_power=1 without boost), then m5d-power-boost (+gp106_boost=1). Pass criteria: CUDA and
   rmmod work in both (a power failure must fall back to the plain PMU session); capture notes 0x4c470268..027f, 0269,
   01d1, 0035, 00d3..00d5. Pre-checks: taint 14336, no D-state tasks.
+- Result m5d-power-only: host clean (taint 14336 -> 14336, host_after=ok); guest FAIL as before: smi_q rc=6, baseline rc=2,
+  rmmod rc=1. Notes: 0268=1, 0270=0, 0278=0, 0279=0x610 (0x26 size correct), 027a=4fdf6fb3, 027b=0x40, 027d=0, 027e=1,
+  027f=-5; 00d3=0x40 (cleanup INVALID_STATE), 00d4=0x3871, 00d5=0, 0035=0. The 0x26 upload fails in transport, and the
+  cleanup that would allow the plain-PMU retry also fails, so by design (cleanup failure = fatal) no fallback happens and
+  the runtime stays down. gp106_pmu_power=1 remains unusable; power+boost run not attempted (batch stopped).
