@@ -1,5 +1,7 @@
 Task T-M2M: adapt upstream's GP102 MSI event service (gp102_events) to GP106, so CUDA stops polling 0x20801702.
 
+> Before anything else, read reports/gp106/ROADMAP-STATUS.md (current status) and reports/gp106/upstream-reuse-matrix.md.
+
 ## Why
 reports/gp106/upstream-reuse-matrix.md and upstream-audit/audit-power.md §5: upstream commit f166cc5c ("gp102: engine non-stall RM events and GR stall service on MSI vector (gp102_events)", on the gp102-1080ti base of #554; the same change as #545's 1b970cf6). It fixes the GP102 symptom we have on GP106: without an armed PCI vector, libcuda falls back to 8 x 1 s MC_SERVICE_INTERRUPTS polls (0x20801702). Upstream reports CUDA init+ctx+PTX 90 ms vs 8.3 s. reports/gp106/m2h-interrupt-latency.md has the stock 580 evidence; stock-trace capture 1 (cuda phase) shows stock's interrupt-leaf accesses.
 

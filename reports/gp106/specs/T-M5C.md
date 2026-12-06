@@ -1,5 +1,7 @@
 Task T-M5C: GP106 board-power telemetry, monitor-only (sensor classes + PMGR LOAD, no policy), reusing upstream #530's PMGR infrastructure.
 
+> Before anything else, read reports/gp106/ROADMAP-STATUS.md (current status) and reports/gp106/upstream-reuse-matrix.md.
+
 ## Facts
 - reports/gp106/upstream-reuse-matrix.md, upstream-audit/audit-power.md §3-4, trace1-stock.md (PMGR wire order and group diffs).
 - #530 (refs/upstream-pr/530, head f4719d0b; later fixes on #554's base gp102-1080ti) has PMGR serializers, the I2C-device producers and the VBIOS sensor-table parse. Its 0x2a serializer reproduces GP106 stock's record 7/7 (INA3221 at I2C port 2, address 0x40). Board shunts per its parse: 5/5/2 mOhm.
