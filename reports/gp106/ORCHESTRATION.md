@@ -117,6 +117,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Queued
 
+After the upstream audit (upstream-reuse-matrix.md), antigravity at its reset (~13:00), in order: T-M2M (MSI events, specs/T-M2M.md), T-M5C (power telemetry, specs/T-M5C.md), T-M7C (MCLK framework, specs/T-M7C.md); then resume T-M7B round 4 (task_f45518fb0252) and T-M5B4 (task_c9e653e700c8; partly superseded by T-M5C). pi (tooling only): resume T-M10A (task_128cff0bcac6).
+
 Trace-driven (captures 1 and 2 done 2026-12-06, reports/gp106/trace1-stock.md; traces in ~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1 and -010556-trace-stock-trace-2-modeset):
 - T-M7B (pi preferred; started by the orchestrator: every opcode's 580 emitter identified, P8->P0 script fully decoded with tools/gp106/seq_decode.py; builders _nv020814rm/_nv020817rm): implement the GP106 memory-clock SEQ script builder from m7a-mclk-rea.md and verify it bit-for-bit against stock's captured P8->P0 script (seq/seq-14-cuda-*.bin, 0x31c bytes) and the four per-init scripts; confirm every opcode against the 580 builder functions. Then the opt-in M7 switch.
 - T-M5B4 (target now exact, trace1-stock.md: 0x26/0x28 bit-exact with the m5b3 oracle; 0x2a/0x27/0x29 differ in 7/13/10 bytes from dry GPIO/I2C/route/policy fixtures — derive the real inputs until the oracle reproduces stock): attribute the super-surface data behind stock's PMGR (unit 0x18) commands (op 0 groups 0x2a/0x26/0x27/0x28/0x29, op 4, op 2, op 0 0x128, op 3) and decode it against m5b/m5b2/m5b3; produce the stock PMGR wire order + group contents as the oracle for gp106_pmu_power.
