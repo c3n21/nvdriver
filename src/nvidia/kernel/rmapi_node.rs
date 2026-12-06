@@ -3000,6 +3000,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_remove(
         {
             crate::ga10x::end(gpu_id);
             crate::gsp_route::forget_gpu(gpu_id, Some(&mut (*node).gpu_nice));
+            crate::gp106_vbios::clear_evo_topology(gpu_id);
         }
         // Devices bound to the GPU go first, whoever owns them.
         #[cfg(not(nv_rs_edu_guest))]
@@ -4349,7 +4350,15 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_attach_registers(
                 // configure live NVDisplay heads in modeset_ffi for Titan V / Quadro GV100 / desktop GPUs.
                 if (words[1] & 1) == 0 {
                     #[cfg(all(not(test), not(nv_rs_edu_guest)))]
-                    crate::modeset_ffi::configure_live_display(words[0], words[1]);
+                    {
+                        let gpu_id = (&*node).gpus.gpu_id_of_minor(minor).unwrap_or(0);
+                        let boot0_arch = (&*node)
+                            .gpus
+                            .facts(gpu_id)
+                            .map(|f| f.arch()[0])
+                            .unwrap_or(0);
+                        crate::modeset_ffi::configure_live_display(gpu_id, boot0_arch, words[1]);
+                    }
                 }
                 0
             }
@@ -4571,6 +4580,7 @@ pub unsafe extern "C" fn nv_rs_rmapi_gpu_release(node: *mut Node, minor: u32) ->
             // nvdriver's device trees of a GA10x GPU went: their GSP-RM mirrors go too
             if freed > 0 {
                 crate::gsp_route::sync_gpu(&mut *node, gpu_id);
+                crate::gp106_vbios::clear_evo_topology(gpu_id);
             }
         }
         freed

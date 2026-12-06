@@ -1525,6 +1525,7 @@ pub const MAX_DISP_DMABUF_SLOTS: usize = 8;
 pub struct DispChannelSlot {
     pub active: bool,
     pub h_object: u32,
+    pub gpu_id: u32,
     pub rm_class: u32,
     pub channel_num: u32,
     pub user_area_offset: u32,
@@ -1539,6 +1540,7 @@ pub struct DispChannelSlot {
 /// Compact zero-allocation display engine & KMS channel state machine.
 #[derive(Clone, Copy, Debug)]
 pub struct DisplayEngineState {
+    pub configured_gpu_id: u32,
     pub family: ArchFamily,
     pub num_heads: u32,
     pub active_head_mask: u32,
@@ -1564,6 +1566,7 @@ pub struct DisplayEngineState {
 impl DisplayEngineState {
     pub const fn new_headless() -> Self {
         Self {
+            configured_gpu_id: 0,
             family: ArchFamily::Volta,
             num_heads: 0,
             active_head_mask: 0,
@@ -1574,6 +1577,7 @@ impl DisplayEngineState {
             channels: [DispChannelSlot {
                 active: false,
                 h_object: 0,
+                gpu_id: 0,
                 rm_class: 0,
                 channel_num: 0,
                 user_area_offset: 0,
@@ -1619,6 +1623,20 @@ impl DisplayEngineState {
             }; MAX_DISP_DMABUF_SLOTS],
             dmabuf_active: [false; MAX_DISP_DMABUF_SLOTS],
         }
+    }
+
+    /// Configures a display-enabled synthetic or live SKU for `gpu_id`.
+    pub fn configure_display_for_gpu(
+        &mut self,
+        gpu_id: u32,
+        family: ArchFamily,
+        num_heads: u32,
+        window_mask: u32,
+        connected_display_mask: u32,
+        edid: &[u8],
+    ) {
+        self.configured_gpu_id = gpu_id;
+        self.configure_display(family, num_heads, window_mask, connected_display_mask, edid);
     }
 
     /// Configures a display-enabled synthetic or live SKU with `num_heads`, `window_mask`,
@@ -1714,6 +1732,7 @@ impl DisplayEngineState {
         let slot = DispChannelSlot {
             active: true,
             h_object,
+            gpu_id: self.configured_gpu_id,
             rm_class,
             channel_num: ch_num,
             user_area_offset: area.offset,
@@ -1827,6 +1846,57 @@ impl DisplayEngineState {
             i += 1;
         }
         false
+    }
+
+    /// Associates an allocated display object handle with its resolved `gpu_id`.
+    pub fn set_object_gpu_id(&mut self, h_object: u32, gpu_id: u32) {
+        for slot in self.channels.iter_mut() {
+            if slot.active && slot.h_object == h_object {
+                slot.gpu_id = gpu_id;
+                return;
+            }
+        }
+    }
+
+    /// Returns the `gpu_id` associated with `h_object`, falling back to `configured_gpu_id`.
+    pub fn object_gpu_id(&self, h_object: u32) -> u32 {
+        for slot in self.channels.iter() {
+            if slot.active && slot.h_object == h_object && slot.gpu_id != 0 {
+                return slot.gpu_id;
+            }
+        }
+        self.configured_gpu_id
+    }
+
+    /// Dispatches `NV0073` (`DispCommon`) RM control commands, routing Pascal EVO
+    /// query controls (`0x0102/0x0107/0x0240/0x0250/0x0287`) through `evo_store`
+    /// when `gpu_id` has a published topology and falling through otherwise.
+    #[inline(never)]
+    pub fn handle_nv0073_ctrl_with_evo(
+        &mut self,
+        gpu_id: u32,
+        cmd: u32,
+        params: &mut [u8],
+        irqs: &mut DispIrqRegistry,
+        evo_store: Option<&crate::gpu::display_outputs::PascalEvoTopologyStore>,
+    ) -> Option<u32> {
+        if (cmd >> 16) != 0x0073 {
+            return None;
+        }
+        if let Some(store) = evo_store {
+            if let Some(status) = store.dispatch_evo_control(
+                gpu_id,
+                self.family,
+                self.num_heads,
+                self.active_head_mask,
+                self.active_head_mask,
+                cmd,
+                params,
+            ) {
+                return Some(status.0);
+            }
+        }
+        self.handle_nv0073_ctrl(cmd, params, irqs)
     }
 
     /// Dispatches `NV0073` (`DispCommon`) RM control commands against live display state
