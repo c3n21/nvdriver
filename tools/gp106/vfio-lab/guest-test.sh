@@ -24,15 +24,167 @@ capture() { # ioctl transcripts for tools/ioctl_capture/replay_diff.py
     done
 }
 
+rust_firmware() {
+    # Give the firmware loader linux-firmware's nvidia/ tree and the extracted nvidia-rs/ packs.
+    local sysfw
+    sysfw=$(cat /sys/module/firmware_class/parameters/path)
+    mkdir -p /run/labfw
+    ln -sfn "$sysfw/nvidia" /run/labfw/nvidia
+    if [ -d /labfw/nvidia-rs ]; then ln -sfn /labfw/nvidia-rs /run/labfw/nvidia-rs; fi
+    printf '%s' /run/labfw >/sys/module/firmware_class/parameters/path
+}
+
+rust_bind_nodes() {
+    touch /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia0
+    mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl
+    mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm
+    mount --bind /dev/nvidia-rs-rmapi-gpu0 /dev/nvidia0
+    mkdir -p /dev/char
+    ln -sf ../nvidiactl /dev/char/195:255
+    ln -sf ../nvidia0 /dev/char/195:0
+    if [ -e /dev/nvidia-rs-modeset ]; then
+        touch /dev/nvidia-modeset
+        mount --bind /dev/nvidia-rs-modeset /dev/nvidia-modeset
+    fi
+    mkdir -p /tmp/proc_driver/nvidia/gpus/"$BDF"
+    printf 'ModifyDeviceFiles: 0\nDeviceFileUID: 0\nDeviceFileGID: 0\nDeviceFileMode: 438\n' >/tmp/proc_driver/nvidia/params
+    mount --bind /tmp/proc_driver /proc/driver
+    mkdir -p /tmp/sys_module/nvidia /tmp/sys_module/nvidia_uvm
+    echo live >/tmp/sys_module/nvidia/initstate
+    echo live >/tmp/sys_module/nvidia_uvm/initstate
+    mount --bind /tmp/sys_module /sys/module
+}
+
+stress_unbind() {
+    umount /sys/module /proc/driver
+    if [ -e /dev/nvidia-rs-modeset ]; then umount /dev/nvidia-modeset; fi
+    umount /dev/nvidia0 /dev/nvidia-uvm /dev/nvidiactl
+    printf '%s\n' "$BDF" >/sys/bus/pci/drivers/nvidia_rs/unbind
+}
+
+stress_step() {
+    local name=$1 seconds=$2 rc=0 marker="gp106-stress: $1"; shift 2
+    log "begin $name"
+    # Mark the ring buffer so the delta is independent of its line count/wraparound.
+    timeout -k 5 10 "$BASH" -c 'printf "<6>%s\n" "$1" >/dev/kmsg' _ "$marker" &&
+        timeout -k 5 "$seconds" "$@" >"$R/$name.txt" 2>&1 || rc=$?
+    if ! (set -o pipefail; timeout -k 5 10 dmesg --color=never |
+        awk -v marker="$marker" 'found {print} index($0, marker) {found=1} END {exit !found}') >"$R/$name.dmesg"; then
+        echo "error: could not collect dmesg delta" >>"$R/$name.txt"
+        if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    grep -F 'bringup note' "$R/$name.dmesg" >"$R/$name.notes"
+    if grep -Eq 'NVRM: Xid|Oops:|BUG:|WARNING:|Kernel panic|blocked for more than|lockup' "$R/$name.dmesg"; then
+        if [ "$rc" -eq 0 ]; then rc=1; fi
+    fi
+    log "step $name rc=$rc"
+    return "$rc"
+}
+
+stress_load() {
+    local prefix=$1
+    stress_step "$prefix-insmod" 180 insmod /nvdriver/nvidia_rs.ko "${rust_args[@]}" "${extra_args[@]}" &&
+        stress_step "$prefix-bind" 30 "$BASH" -e -c rust_bind_nodes
+}
+
+stress_unload() {
+    local prefix=$1
+    stress_step "$prefix-unbind" 60 "$BASH" -e -c stress_unbind &&
+        stress_step "$prefix-rmmod" 60 rmmod nvidia_rs
+}
+
+stress_parallel() {
+    # All children share the outer step timeout's process group. Poll every worker so a
+    # failure is noticed even if an earlier worker is still blocked.
+    python3 - "$1" "$R" <<'PY'
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+pending = {}
+try:
+    for i in range(1, int(sys.argv[1]) + 1):
+        with (Path(sys.argv[2]) / f"parallel-{i}-baseline.txt").open("w") as output:
+            pending[i] = subprocess.Popen(["stdbuf", "-oL", "gp106_baseline", "20"],
+                                          stdout=output, stderr=subprocess.STDOUT)
+    while pending:
+        for i, worker in list(pending.items()):
+            rc = worker.poll()
+            if rc is None:
+                continue
+            del pending[i]
+            print(f"worker {i} rc={rc}", flush=True)
+            if rc:
+                print(f"error: worker {i} failed", flush=True)
+                sys.exit(rc if rc > 0 else 128 - rc)
+        if pending:
+            time.sleep(0.1)
+finally:
+    for worker in pending.values():
+        worker.kill()
+PY
+}
+
+stress_workload() {
+    local config params cycles minutes processes i deadline
+    if ! config=$(<"$R/LAB_STRESS") ||
+        [[ ! $config =~ ^cycles=([1-9][0-9]{0,3})\ minutes=([1-9][0-9]{0,3})\ processes=([1-9][0-9]?)$ ]]; then
+        echo 'error: LAB_STRESS must contain cycles=N minutes=M processes=P (positive decimals, no leading zeros)' >"$R/stress.txt"
+        return 2
+    fi
+    cycles=${BASH_REMATCH[1]} minutes=${BASH_REMATCH[2]} processes=${BASH_REMATCH[3]}
+    if ! params=$(<"$R/modparams"); then
+        echo 'error: could not read modparams' >"$R/stress.txt"
+        return 1
+    fi
+    read -r -a extra_args <<<"${params//$'\n'/ }"
+    stress_step module_sha256 20 sha256sum /nvdriver/nvidia_rs.ko || return 1
+    stress_step firmware 30 "$BASH" -e -c rust_firmware || return 1
+    for ((i=1; i<=cycles; i++)); do
+        stress_load "cycle-$i" &&
+            stress_step "cycle-$i-smi_q" 90 nvidia-smi -q &&
+            stress_step "cycle-$i-baseline" 300 stdbuf -oL gp106_baseline 20 &&
+            stress_unload "cycle-$i" || return 1
+    done
+    stress_load sustained || return 1
+    # M minutes of repeated verified workloads; the last iteration may finish after the deadline.
+    deadline=$((SECONDS + minutes * 60))
+    for ((i=1; SECONDS<deadline; i++)); do
+        stress_step "soak-$i-baseline" 300 stdbuf -oL gp106_baseline 20 || return 1
+    done
+    stress_step parallel 300 "$BASH" -c 'stress_parallel "$1"' _ "$processes" || return 1
+    stress_unload sustained
+}
+
 log "start arm=$LAB_ARM kernel=$(uname -r)"
-BDF=$(lspci -D -d 10de:1c03 | cut -d' ' -f1 | head -n1)
-[ -n "$BDF" ] || { log "no GP106 visible in guest"; exit 1; }
+if [ "$LAB_ARM" = stress ]; then
+    stress_step discover 20 lspci -D -d 10de:1c03 || exit 1
+    BDF=$(awk 'NR == 1 {print $1; exit}' "$R/discover.txt")
+    if [ -z "$BDF" ]; then
+        echo 'error: no GP106 visible in guest' >"$R/discover-gpu.txt"
+        log 'step discover-gpu rc=1'
+        exit 1
+    fi
+else
+    BDF=$(lspci -D -d 10de:1c03 | cut -d' ' -f1 | head -n1)
+    [ -n "$BDF" ] || { log "no GP106 visible in guest"; exit 1; }
+fi
 log "gpu $BDF"
-run lspci 20 lspci -nnvvv -s "$BDF"
+rust_args=(pci_target="$BDF" runtime_engines=1 driver_version=580.178.04)
+if [ "$LAB_ARM" = stress ]; then
+    export LD_LIBRARY_PATH="$NV_LIB" BDF R
+    export -f rust_firmware rust_bind_nodes stress_unbind stress_parallel
+    stress_step lspci 20 lspci -nnvvv -s "$BDF" || exit 1
+else
+    run lspci 20 lspci -nnvvv -s "$BDF"
+fi
 
 # VBIOS image as the option ROM BAR presents it, before any driver touches the GPU.
 S=/sys/bus/pci/devices/$BDF
-if echo 1 >"$S/rom" 2>/dev/null; then
+if [ "$LAB_ARM" = stress ]; then
+    : # Keep the optional ROM probe out of the stability sequence.
+elif echo 1 >"$S/rom" 2>/dev/null; then
     timeout 20 cat "$S/rom" >"$R/vbios.rom" 2>"$R/vbios.err"; log "step vbios rc=$? bytes=$(stat -c %s "$R/vbios.rom" 2>/dev/null)"
     echo 0 >"$S/rom"
 else
@@ -110,34 +262,15 @@ rust)
     # Same load and node layout as tools/vm/run_vfio_guest.py --driver rust.
     export LD_LIBRARY_PATH="$NV_LIB"
     sha256sum /nvdriver/nvidia_rs.ko >"$R/module.sha256"
-    # NixOS owns firmware_class.path; give the loader one directory with linux-firmware's nvidia/
-    # tree and the extracted nvidia-rs/ packs side by side.
-    sysfw=$(cat /sys/module/firmware_class/parameters/path)
-    mkdir -p /run/labfw && ln -sfn "$sysfw/nvidia" /run/labfw/nvidia
-    [ -d /labfw/nvidia-rs ] && ln -sfn /labfw/nvidia-rs /run/labfw/nvidia-rs
-    printf '%s' /run/labfw >/sys/module/firmware_class/parameters/path
+    rust_firmware
     { findmnt -t virtiofs; cat /sys/module/firmware_class/parameters/path; ls -lL /run/labfw /run/labfw/nvidia-rs/*; } >"$R/firmware-view.txt" 2>&1
     LAB_MODPARAMS=$(cat "$R/modparams" 2>/dev/null)
     log "modparams: $LAB_MODPARAMS"
-    run insmod 180 insmod /nvdriver/nvidia_rs.ko pci_target="$BDF" runtime_engines=1 driver_version=580.178.04 $LAB_MODPARAMS
+    run insmod 180 insmod /nvdriver/nvidia_rs.ko "${rust_args[@]}" $LAB_MODPARAMS
     rc=$?
     dmesg >"$R/dmesg-after-insmod.txt"
     [ $rc -eq 0 ] || { log "insmod failed"; exit 1; }
-    touch /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia0
-    mount --bind /dev/nvidia-rs-rmapi-ctl /dev/nvidiactl
-    mount --bind /dev/nvidia-rs-uvm /dev/nvidia-uvm
-    mount --bind /dev/nvidia-rs-rmapi-gpu0 /dev/nvidia0
-    mkdir -p /dev/char && ln -sf ../nvidiactl /dev/char/195:255 && ln -sf ../nvidia0 /dev/char/195:0
-    if [ -e /dev/nvidia-rs-modeset ]; then
-        touch /dev/nvidia-modeset && mount --bind /dev/nvidia-rs-modeset /dev/nvidia-modeset
-    fi
-    mkdir -p /tmp/proc_driver/nvidia/gpus/"$BDF"
-    printf 'ModifyDeviceFiles: 0\nDeviceFileUID: 0\nDeviceFileGID: 0\nDeviceFileMode: 438\n' >/tmp/proc_driver/nvidia/params
-    mount --bind /tmp/proc_driver /proc/driver
-    mkdir -p /tmp/sys_module/nvidia /tmp/sys_module/nvidia_uvm
-    echo live >/tmp/sys_module/nvidia/initstate
-    echo live >/tmp/sys_module/nvidia_uvm/initstate
-    mount --bind /tmp/sys_module /sys/module
+    rust_bind_nodes
     run smi_q 90 nvidia-smi -q
     capture
     run baseline 300 gp106_baseline 20
@@ -155,6 +288,16 @@ rust)
     umount /dev/nvidia0 /dev/nvidia-uvm /dev/nvidiactl /dev/nvidia-modeset 2>/dev/null
     echo "$BDF" >/sys/bus/pci/drivers/nvidia_rs/unbind 2>/dev/null
     run rmmod 60 rmmod nvidia_rs
+    ;;
+stress)
+    stress_workload
+    rc=$?
+    if [ "$rc" -ne 0 ]; then
+        log "step stress rc=$rc"
+        exit "$rc"
+    fi
+    log "done"
+    exit 0
     ;;
 *)
     log "unknown arm $LAB_ARM"

@@ -73,7 +73,7 @@
             useEFIBoot = true;
             sharedDirectories = {
               results = { source = "$LAB_RESULTS"; target = "/results"; writable = true; };
-            } // lib.optionalAttrs (arm == "rust") {
+            } // lib.optionalAttrs (arm == "rust" || arm == "stress") {
               # kernel-open/ of the nvdriver tree under test (nvidia_rs.ko built for this kernel).
               nvdriver = { source = "$LAB_NVDRIVER"; target = "/nvdriver"; };
               # nvidia-rs/580.178.04/*.fw packs extracted from the 580 package (tools/extract_gv100_firmware.py).
@@ -115,11 +115,13 @@
   in {
     nixosConfigurations.stock = guest "stock";
     nixosConfigurations.rust = guest "rust";
+    nixosConfigurations.stress = guest "stress";
     # Stock 580.178.04 under in-guest mmiotrace (approved by the user on 2026-12-05).
     nixosConfigurations.trace = guest "trace";
     packages.${system} = {
       stock-vm = self.nixosConfigurations.stock.config.system.build.vm;
       rust-vm = self.nixosConfigurations.rust.config.system.build.vm;
+      stress-vm = self.nixosConfigurations.stress.config.system.build.vm;
       trace-vm = self.nixosConfigurations.trace.config.system.build.vm;
     };
   };
