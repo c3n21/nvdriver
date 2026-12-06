@@ -167,3 +167,11 @@ Each entry is written before the run and completed after it.
   phases. Lab-only guest kernel with CONFIG_MMIOTRACE (nixpkgs `linux` + MMIOTRACE=y).
 - 2026-12-05: the user attached a DisplayPort monitor to the GTX 1060. The `trace` arm adds a modeset phase
   (nvidia-modeset, nvidia-drm modeset=1 fbdev=1, connectors/EDID saved) between the MARKs `modeset` and `modeset_settled`.
+
+## 2026-12-06 — stock 580.178.04 under in-guest mmiotrace (trace arm), label stock-trace-1
+- Approval: user, 2026-12-05 ("Yes"), in-guest only. The host never loads the stock driver.
+- Pre-checks: taint 14336 (same as all 22 earlier lab runs), no D-state NVIDIA/QEMU/VFIO tasks, 01:00.0 and 01:00.1 on
+  vfio-pci, no QEMU running, no nvidia module on the host. Guest kernel: nixpkgs linux 6.18.64 + CONFIG_MMIOTRACE
+  (built on kenjy), VM /nix/store/h9irr68qrnv18vymhmhkdwb4flz5h0hw-nixos-vm.
+- Phases (trace MARKs): modprobe, smi_q, smi_power, cuda (gp106_baseline 2), smi_after, modeset (nvidia-drm modeset=1
+  fbdev=1, DP monitor attached), modeset_settled, end. LAB_TIMEOUT=3600.
