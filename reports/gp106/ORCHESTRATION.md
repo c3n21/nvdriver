@@ -103,6 +103,13 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Queued
 
+Trace-driven (captures 1 and 2 done 2026-12-06, reports/gp106/trace1-stock.md; traces in ~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1 and -010556-trace-stock-trace-2-modeset):
+- T-M7B (pi preferred: careful REA): implement the GP106 memory-clock SEQ script builder from m7a-mclk-rea.md and verify it bit-for-bit against stock's captured P8->P0 script (seq/seq-14-cuda-*.bin, 0x31c bytes) and the four per-init scripts; confirm every opcode against the 580 builder functions. Then the opt-in M7 switch.
+- T-M5B4: attribute the super-surface data behind stock's PMGR (unit 0x18) commands (op 0 groups 0x2a/0x26/0x27/0x28/0x29, op 4, op 2, op 0 0x128, op 3) and decode it against m5b/m5b2/m5b3; produce the stock PMGR wire order + group contents as the oracle for gp106_pmu_power.
+- T-M9E: decode capture 2 (EVO core/head/SOR channel methods, DP AUX DPCD/EDID, link training, PLL/SOR registers) for DP-2 3440x1440; feed m9a's unknowns (0x610018 value, SUPERVISOR sequence, DCB port map vs DP-2).
+- T-M9D: retry (antigravity quota).
+- T-M2G/M2H checklists: read `mmiotrace_analyze.py checklist` output against each report.
+
 - T-M7A: DISPATCHED to pi 2026-12-05 (ctx_098690a6cc91, worktree gp106-m7a-mclk-rea). Was: REA of 580's GP106 GDDR5 memory-clock switch (P8 -> P0, 405 -> 4004 MHz): the RM-built PMU SEQ scripts (_nv020145rm, _nv020830rm, _nv012781rm, _nv056272rm, _nv056274rm -> SEQ unit 0x02 at super-surface 0x206f60, per m6a-clock-rea.md §3), VBIOS memory clock/timing tables (P+0x04/P+0x08, M token), GDDR5 training. Analysis and plan first, as T-M6A was. Memory bandwidth is 11 % of stock, the largest remaining performance gap.
 - Interrupt latency: DISPATCHED as T-M2H.
 
