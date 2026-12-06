@@ -59,6 +59,24 @@ super-surface base):
 | op 0, 0x128 | +0x38690..+0x386a0, +0x392a0..+0x392ac |
 | op 3 | none |
 
+**Stock's PMGR group data vs the m5b3 oracle [T]/[E].** The super-surface offsets m5b/m5b3 derived match the trace
+exactly (0x2a @0x1b6e0, 0x26 @0x1b0d0, 0x27 @0x132b0, 0x28 @0x203b0, 0x29 @0x1bcf0). Hashing what stock wrote into
+each region at post time:
+
+| Class | Stock SHA-256 prefix | m5b3 oracle (Unicorn, board VBIOS) | Differing bytes |
+|---|---|---|---:|
+| 0x26 equations | `eba430e30711` | `eba430e30711` | 0 (bit-exact) |
+| 0x28 topology | `c6034bb0db97` | `c6034bb0db97` | 0 (bit-exact; sent twice, the second time with word 0x128) |
+| 0x2a I2C devices | `1b9b32fb5eab` | `94ee4a713c5d` | 7: +0x06..+0x08, +0x10 (stock 0x4e), +0x16..+0x1c (stock `80 00 28 0c 00 00 02`) |
+| 0x27 sensors | `034018d269b4` | `2f5a01fc8e98` | 13: +0x0c..+0x12, +0x40, +0x13e4..+0x13e7 (`08 00 00 b0` vs `07 74 00 00`), +0x13f1, +0x17d4..+0x17d7, +0x17e1 |
+| 0x29 policy | `ddfbc41203ed` | `0ec65f0607a0` (policy fixture) | 10: `0x0194` at +0x184/+0x19e4/+0x1bc4/+0x1da4, byte 2 vs 1 at +0x1ae5/+0x1cc5 |
+
+[E]/[T] So the serializers reproduce stock exactly where the oracle's inputs are real (0x26, 0x28). The remaining
+differences sit in fields the oracle fed from dry fixtures (no GPIO pins/routes installed, synthetic primary/secondary
+routes, policy fixture). [I] 0x2a's stock record looks like a populated I2C power-sensor device (type 0x4e, address
+byte 0x80). These 30 bytes are the exact target for T-M5B4: derive the real GPIO/I2C/route inputs from 580 + VBIOS
+until the oracle reproduces stock's bytes.
+
 [I] The op-0 commands carry little inline data; the group contents are presumably in super-surface regions written
 just before each post (to be attributed). This is the post-boot PMGR order that T-M5B3 could not establish
 offline; it still has to be matched against the m5b/m5b2/m5b3 REA (BOARDOBJ_GRP_CMD layout, PMGR_LOAD) before any
