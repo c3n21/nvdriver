@@ -57,7 +57,7 @@ Decoded with `tools/gp106/dp_aux_decode.py` (`293` total AUX transactions, all `
    - Extended (`0x02200`, `0x02201`, `0x02206`): `DPCD_REV_EXT = 0x14` (DP 1.4), `MAX_LINK_RATE = 0x1e` (8.1 Gbps HBR3), `0x02206 = 0x01`.
 3. **EDID (`I2C 0x50` + E-DDC segment `0x30`, no raw bytes stored):**
    - Read in 16-byte chunks via `I2C_MOT_WR` (offset) + `I2C_MOT_RD`/`I2CRD` (`0x50`), plus segment `0x01` on `0x30`.
-   - Total `384` bytes (`EDID 1.4`, `ext_blocks = 2`, base checksum valid), manufacturer `GSM`, size `80x33 cm`, preferred mode **`3440x1440@60.00Hz` (`pclk = 429,700 kHz`)**.
+   - Total `384` bytes (`EDID 1.4`, `ext_blocks = 2`, base checksum valid), preferred mode **`3440x1440@60.00Hz` (`pclk = 429,700 kHz`)**.
 4. **Link Training Sequence (`20.68 s`, `23.32 s`, and final `23.40 s`):**
    - `20.68 s` & `23.32 s`: initial link trains at `0x1e` (HBR3 8.1 Gbps) x4 (`0x84`).
    - Final modeset (`23.40 s`):
