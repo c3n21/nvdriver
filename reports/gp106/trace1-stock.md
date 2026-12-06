@@ -172,7 +172,10 @@ CCB 4.1 rule of T-M9C. The AUX block observed is **base `0xd940 + port*0x50`** (
 | +0x3c | 0/1 handshake |
 
 [A] nvdriver's `gpu/dp_aux.rs` uses `NV_PMGR_DP_AUX_BASE = 0xe400`, stride 0x80, ADDR +0x20 / CTRL +0x24 /
-STAT +0x28: that does not match what stock does on GP106 (stock touches 0xe600-0xe61c only 15 times). The control
-bit meanings above are [I] from the access pattern and must be confirmed against 580's AUX functions before M9 uses
-them (T-M9E).
+STAT +0x28: that does not match what stock does on GP106 (stock touches 0xe600-0xe61c only 15 times). [D] The block
+is 580's: `_nv026138rm` (AUX transaction; reads the four data dwords at `port_off + 0xd940/0xd944/0xd948/0xd94c`
+through `_nv053907rm` after capping the length at 0x10, 0x9bf1dc..0x9bf248), and `_nv026154rm`, `_nv026160rm`,
+`_nv026402rm`, `_nv013216rm` use `port_off + 0xd950` (address), `+0xd954` (control), `+0xd958` (status). The control
+bit meanings above are still [I] from the access pattern; derive them from these functions before M9 uses them
+(T-M9E), and find the HAL split that selects this block on GP10x versus the 0xe400 block.
 
