@@ -88,8 +88,8 @@ def performance(root, guest, stress, floors):
     regressions = []
     path = root / "baseline.txt"
     if stress is not None:
-        metrics = {key: values["min"] for key, values in stress["metrics"].items()}
-        source = "stress minima"
+        metrics = stress["single_process_minima"]
+        source = "single-process stress minima"
     elif path.is_file() or any(step["step"] == "baseline" for step in guest["steps"]):
         content = stress_summary.lines(path)
         if "result ok" not in content:
@@ -218,6 +218,10 @@ def markdown(report):
         cycles = stress["cycles"]
         yield (f"- Stress: {sum(state == 'pass' for state in cycles.values())}/{len(cycles)} cycles passed, "
                f"{len(stress['error_lines'])} diagnostic lines flagged.")
+        if workers := stress["parallel_samples"]:
+            copies = [sample["kernel_copy_GBps"] for sample in workers.values() if "kernel_copy_GBps" in sample]
+            bandwidth = f"; kernel copy {min(copies):g}–{max(copies):g} GB/s per worker" if copies else ""
+            yield f"- Parallel stress (informational): {len(workers)} worker samples{bandwidth}."
     if clock := report["clock"]:
         stats = [f"{name} SM median {clock[name]['sm_clock_mhz_median']:g} MHz"
                  for name in ("baseline_probe", "sustained_probe") if clock[name]]

@@ -13,6 +13,7 @@ from statistics import median
 STEP = re.compile(r"LAB step ([a-z0-9_-]+) rc=(\d+)")
 BEGIN = re.compile(r"LAB begin ([a-z0-9_-]+)")
 CYCLE = re.compile(r"cycle-([1-9]\d*)-(.+)")
+SINGLE_BASELINE = re.compile(r"(?:cycle|soak)-\d+-baseline\.txt")
 CONFIG = re.compile(r"cycles=([1-9][0-9]{0,3}) minutes=[1-9][0-9]{0,3} processes=[1-9][0-9]?")
 METRIC = re.compile(r"(\w+_(?:GBps|GFLOPS))\s+(\S+)")
 ERROR = re.compile(
@@ -66,6 +67,8 @@ def summarize(root):
         first_failure = {"step": "guest", "rc": host_rc or None}
 
     metrics = defaultdict(list)
+    single_process_minima = {}
+    parallel_samples = {}
     errors = []
     for path, ok in outputs:
         content = lines(path)
@@ -82,12 +85,19 @@ def summarize(root):
                     except ValueError:
                         continue
                     if math.isfinite(value):
-                        metrics[match[1]].append(value)
+                        key = match[1]
+                        metrics[key].append(value)
+                        if SINGLE_BASELINE.fullmatch(path.name):
+                            single_process_minima[key] = min(single_process_minima.get(key, value), value)
+                        elif path.name.startswith("parallel-"):
+                            parallel_samples.setdefault(path.name, {})[key] = value
 
     return {
         "cycles": cycles,
         "metrics": {key: {"min": min(values), "median": median(values), "max": max(values)}
                     for key, values in metrics.items()},
+        "single_process_minima": single_process_minima,
+        "parallel_samples": parallel_samples,
         "error_lines": errors,
         "first_failure": first_failure,
     }

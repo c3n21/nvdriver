@@ -20,7 +20,8 @@ prefix. A missing pair is untested, not fixed; runs without comparable captures
 explicitly report that the control check was unavailable. Sequence differences
 are informational.
 
-Floors apply to the reported benchmark or to the minimum measured stress value
-(including concurrent workers). For example, the saved `m10-smoke` run completes
-all guest steps and passes host safety, but its parallel worker reached only
-11.936 GB/s kernel copy, so it fails the default performance floor.
+Floors apply to `baseline.txt` for a normal run and to the single-process
+cycle/soak minima for a stress run. Parallel per-worker metrics are informational
+because the processes share the GPU. In the saved `m10-smoke` run, single-process
+kernel copy stayed at or above 16.417 GB/s, while the two parallel workers reached
+11.936 and 12.812 GB/s; the report passes.

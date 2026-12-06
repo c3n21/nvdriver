@@ -119,6 +119,22 @@ class LabReportTest(unittest.TestCase):
         self.assertEqual(self.report(1)["guest"]["first_failure"],
                          {"step": "vbios", "rc": "rom-enable-failed"})
 
+    def test_parallel_bandwidth_is_informational(self):
+        self.write("host.txt", HOST.replace("arm=rust", "arm=stress"))
+        self.write("LAB_STRESS", "cycles=1 minutes=1 processes=2\n")
+        self.write("lab.log", "LAB start arm=stress kernel=test\nLAB step cycle-1-baseline rc=0\n"
+                   "LAB step cycle-1-rmmod rc=0\nLAB step soak-1-baseline rc=0\n"
+                   "LAB step parallel rc=0\nLAB done\n")
+        self.write("cycle-1-baseline.txt", PERF)
+        self.write("soak-1-baseline.txt", PERF.replace("16.4", "16.1"))
+        self.write("parallel-1-baseline.txt", PERF.replace("16.4", "11.936"))
+        self.write("parallel-2-baseline.txt", PERF.replace("16.4", "12.812"))
+        result = self.report(0)
+        self.assertEqual(result["performance"]["metrics"]["kernel_copy_GBps"], 16.1)
+        parallel = result["stress"]["parallel_samples"]
+        self.assertEqual(parallel["parallel-1-baseline.txt"]["kernel_copy_GBps"], 11.936)
+        self.assertEqual(parallel["parallel-2-baseline.txt"]["kernel_copy_GBps"], 12.812)
+
     def test_stress_extends_floors_to_minimum(self):
         self.write("host.txt", HOST.replace("arm=rust", "arm=stress"))
         self.write("LAB_STRESS", "cycles=1 minutes=1 processes=1\n")
