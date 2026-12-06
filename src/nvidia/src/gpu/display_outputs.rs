@@ -126,7 +126,7 @@ impl BoardOutputs {
         if (dcb_offset as usize) >= image.len() {
             return Err(NV_ERR_INVALID_OFFSET);
         }
-        let mut hdr = [0u8; 60];
+        let mut hdr = [core::hint::black_box(0u8); 60];
         let st = rom_dcb::parse_header(image, dcb_offset, &mut hdr)
             .map_err(|_| NV_ERR_INVALID_OFFSET)?;
         if st == NV_ERR_INVALID_OFFSET {
@@ -148,7 +148,8 @@ impl BoardOutputs {
 
         // Optional DCB 4.x connector table pointer (DCB header bytes 20..22 -> values[11] -> hdr[36..40]).
         let conn_ptr = u32::from_le_bytes([hdr[36], hdr[37], hdr[38], hdr[39]]) as usize;
-        let (connectors, connector_platform) = parse_connector_table(image, conn_ptr);
+        let mut connectors = [core::hint::black_box(None); MAX_BOARD_OUTPUTS];
+        let connector_platform = parse_connector_table(image, conn_ptr, &mut connectors);
         let comm_ptr = u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]) as usize;
 
         let entries_start = (dcb_offset as usize)
@@ -263,6 +264,177 @@ pub struct PascalEvoDcb<'a> {
     pub active_head_mask: u32,
 }
 
+trait EvoOutputSource {
+    fn low_type_mask(&self) -> u32;
+    fn lookup_output(&self, id: u32) -> Option<(usize, u32, &[EvoConnector])>;
+}
+
+impl EvoOutputSource for &[EvoOutput<'_>] {
+    fn low_type_mask(&self) -> u32 {
+        let mut low_type = 0;
+        for output in *self {
+            if output.rm_type <= 0xe {
+                low_type |= output.display_id;
+            }
+        }
+        low_type
+    }
+
+    fn lookup_output(&self, id: u32) -> Option<(usize, u32, &[EvoConnector])> {
+        if !id.is_power_of_two() {
+            return None;
+        }
+        self.iter()
+            .find(|output| output.display_id == id)
+            .map(|o| (o.dcb_index, o.head_mask, o.connectors))
+    }
+}
+
+impl EvoOutputSource for PascalEvoTopology {
+    fn low_type_mask(&self) -> u32 {
+        let mut low_type = 0;
+        for output in self.outputs() {
+            if output.rm_type <= 0xe {
+                low_type |= output.display_id;
+            }
+        }
+        low_type
+    }
+
+    fn lookup_output(&self, id: u32) -> Option<(usize, u32, &[EvoConnector])> {
+        if !id.is_power_of_two() {
+            return None;
+        }
+        self.outputs()
+            .iter()
+            .find(|output| output.display_id == id)
+            .map(|o| (o.dcb_index, o.head_mask, self.connectors_for(o)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evo_control_core<S: EvoOutputSource + ?Sized>(
+    board: &BoardOutputs,
+    source: &S,
+    supported_mask: u32,
+    connector_table_version: Option<u32>,
+    internal_edp: bool,
+    num_heads: u32,
+    available_head_mask: u32,
+    active_head_mask: u32,
+    family: ArchFamily,
+    display_ip: u32,
+    cmd: u32,
+    params: &mut [u8],
+) -> Option<NvStatus> {
+    use ctrl::*;
+
+    if family != ArchFamily::Pascal || display_ip & 0xffff_0000 != 0x0208_0000 {
+        return None;
+    }
+    let size = match cmd {
+        NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED
+        | NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS
+        | NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => 12,
+        NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => 8,
+        NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => 72,
+        _ => return None,
+    };
+    const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
+    if params.len() != size {
+        return Some(INVALID_ARGUMENT);
+    }
+    let arg = u32::from_le_bytes([params[4], params[5], params[6], params[7]]);
+    let head_range = 1u32.checked_shl(num_heads).unwrap_or(0).wrapping_sub(1);
+    match cmd {
+        NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED => {
+            // _nv025654rm: HAL visibility mask, then mask of low-type objects.
+            let low_type = source.low_type_mask();
+            write_evo_word(params, 4, supported_mask);
+            write_evo_word(params, 8, supported_mask & low_type);
+        }
+        NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS => {
+            let count = if arg & 1 == 0 {
+                num_heads
+            } else {
+                DisplayProfile::count_heads(num_heads, active_head_mask, true)
+            };
+            write_evo_word(params, 8, count);
+        }
+        NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => {
+            write_evo_word(params, 4, available_head_mask & head_range);
+        }
+        NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => {
+            let Some((dcb_index, _, _)) = source.lookup_output(arg) else {
+                return Some(INVALID_ARGUMENT);
+            };
+            let Some(output) = board.get(dcb_index) else {
+                return Some(INVALID_ARGUMENT);
+            };
+            let kind = match output.device_type() {
+                Some(DcbDeviceType::Crt) => 1,
+                Some(DcbDeviceType::Tmds | DcbDeviceType::Dp) => 2,
+                _ => 0,
+            };
+            write_evo_word(params, 8, kind);
+            if kind == 0 {
+                return Some(INVALID_ARGUMENT);
+            }
+        }
+        NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => {
+            return Some(evo_connector_data(
+                source,
+                supported_mask,
+                connector_table_version,
+                internal_edp,
+                arg,
+                params,
+            ));
+        }
+        _ => return None,
+    }
+    Some(NvStatus::OK)
+}
+
+#[inline(never)]
+fn evo_connector_data<S: EvoOutputSource + ?Sized>(
+    source: &S,
+    supported_mask: u32,
+    connector_table_version: Option<u32>,
+    internal_edp: bool,
+    id: u32,
+    params: &mut [u8],
+) -> NvStatus {
+    const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
+    if id & supported_mask == 0 {
+        return INVALID_ARGUMENT;
+    }
+    let Some((_, head_mask, connectors)) = source.lookup_output(id) else {
+        return INVALID_ARGUMENT;
+    };
+    if connectors.len() > 4 {
+        return INVALID_ARGUMENT;
+    }
+    write_evo_word(params, 8, 0);
+    write_evo_word(params, 12, head_mask);
+    if let Some(version) = connector_table_version {
+        write_evo_word(params, 8, 1);
+        write_evo_word(params, 68, version);
+        write_evo_word(params, 16, connectors.len() as u32);
+        for (i, connector) in connectors.iter().enumerate() {
+            let kind = if internal_edp && connector.kind == 0x71 {
+                u32::MAX
+            } else {
+                connector.kind
+            };
+            write_evo_word(params, 20 + i * 12, connector.index);
+            write_evo_word(params, 24 + i * 12, kind);
+            write_evo_word(params, 28 + i * 12, connector.location);
+        }
+    }
+    NvStatus::OK
+}
+
 impl PascalEvoDcb<'_> {
     /// Returns `None` for unrelated controls or another display HAL. Does not
     /// read hardware, probe HPD, or modify the display engine state.
@@ -274,111 +446,20 @@ impl PascalEvoDcb<'_> {
         cmd: u32,
         params: &mut [u8],
     ) -> Option<NvStatus> {
-        use ctrl::*;
-
-        if family != ArchFamily::Pascal || display_ip & 0xffff_0000 != 0x0208_0000 {
-            return None;
-        }
-        let size = match cmd {
-            NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED
-            | NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS
-            | NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => 12,
-            NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => 8,
-            NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => 72,
-            _ => return None,
-        };
-        const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
-        if params.len() != size {
-            return Some(INVALID_ARGUMENT);
-        }
-        let arg = u32::from_le_bytes([params[4], params[5], params[6], params[7]]);
-        let head_range = 1u32
-            .checked_shl(self.num_heads)
-            .unwrap_or(0)
-            .wrapping_sub(1);
-        match cmd {
-            NV0073_CTRL_CMD_SYSTEM_GET_SUPPORTED => {
-                // _nv025654rm: HAL visibility mask, then mask of low-type objects.
-                let mut low_type = 0;
-                for output in self.outputs {
-                    if output.rm_type <= 0xe {
-                        low_type |= output.display_id;
-                    }
-                }
-                write_evo_word(params, 4, self.supported_mask);
-                write_evo_word(params, 8, self.supported_mask & low_type);
-            }
-            NV0073_CTRL_CMD_SYSTEM_GET_NUM_HEADS => {
-                let count = if arg & 1 == 0 {
-                    self.num_heads
-                } else {
-                    DisplayProfile::count_heads(self.num_heads, self.active_head_mask, true)
-                };
-                write_evo_word(params, 8, count);
-            }
-            NV0073_CTRL_CMD_SPECIFIC_GET_ALL_HEAD_MASK => {
-                write_evo_word(params, 4, self.available_head_mask & head_range);
-            }
-            NV0073_CTRL_CMD_SPECIFIC_GET_TYPE => {
-                let Some(output) = self.lookup(arg).and_then(|o| self.board.get(o.dcb_index))
-                else {
-                    return Some(INVALID_ARGUMENT);
-                };
-                let kind = match output.device_type() {
-                    Some(DcbDeviceType::Crt) => 1,
-                    Some(DcbDeviceType::Tmds | DcbDeviceType::Dp) => 2,
-                    _ => 0,
-                };
-                write_evo_word(params, 8, kind);
-                if kind == 0 {
-                    return Some(INVALID_ARGUMENT);
-                }
-            }
-            NV0073_CTRL_CMD_SPECIFIC_GET_CONNECTOR_DATA => {
-                return Some(self.connector_data(arg, params));
-            }
-            _ => return None,
-        }
-        Some(NvStatus::OK)
-    }
-
-    fn lookup(&self, id: u32) -> Option<&EvoOutput<'_>> {
-        if !id.is_power_of_two() {
-            return None;
-        }
-        self.outputs.iter().find(|output| output.display_id == id)
-    }
-
-    #[inline(never)]
-    fn connector_data(&self, id: u32, params: &mut [u8]) -> NvStatus {
-        const INVALID_ARGUMENT: NvStatus = NvStatus(0x1f);
-        if id & self.supported_mask == 0 {
-            return INVALID_ARGUMENT;
-        }
-        let Some(output) = self.lookup(id) else {
-            return INVALID_ARGUMENT;
-        };
-        if output.connectors.len() > 4 {
-            return INVALID_ARGUMENT;
-        }
-        write_evo_word(params, 8, 0);
-        write_evo_word(params, 12, output.head_mask);
-        if let Some(version) = self.connector_table_version {
-            write_evo_word(params, 8, 1);
-            write_evo_word(params, 68, version);
-            write_evo_word(params, 16, output.connectors.len() as u32);
-            for (i, connector) in output.connectors.iter().enumerate() {
-                let kind = if self.internal_edp && connector.kind == 0x71 {
-                    u32::MAX
-                } else {
-                    connector.kind
-                };
-                write_evo_word(params, 20 + i * 12, connector.index);
-                write_evo_word(params, 24 + i * 12, kind);
-                write_evo_word(params, 28 + i * 12, connector.location);
-            }
-        }
-        NvStatus::OK
+        evo_control_core(
+            self.board,
+            &self.outputs,
+            self.supported_mask,
+            self.connector_table_version,
+            self.internal_edp,
+            self.num_heads,
+            self.available_head_mask,
+            self.active_head_mask,
+            family,
+            display_ip,
+            cmd,
+            params,
+        )
     }
 }
 
@@ -395,29 +476,26 @@ fn write_evo_word(params: &mut [u8], offset: usize, word: u32) {
 fn parse_connector_table(
     image: &[u8],
     conn_ptr: usize,
-) -> ([Option<DcbConnectorEntry>; MAX_BOARD_OUTPUTS], Option<u32>) {
-    let mut table = [None; MAX_BOARD_OUTPUTS];
+    table: &mut [Option<DcbConnectorEntry>; MAX_BOARD_OUTPUTS],
+) -> Option<u32> {
     if conn_ptr == 0 || conn_ptr.saturating_add(4) > image.len() {
-        return (table, None);
+        return None;
     }
     if image[conn_ptr] == 0 {
-        return (table, None);
+        return None;
     }
     let hdr_size = usize::from(image[conn_ptr + 1]);
     let count = usize::from(image[conn_ptr + 2]);
     let entry_size = usize::from(image[conn_ptr + 3]);
     if hdr_size < 4 || entry_size != 4 || count == 0 {
-        return (table, None);
+        return None;
     }
     let platform = if hdr_size >= 5 && conn_ptr.saturating_add(5) <= image.len() {
         Some(u32::from(image[conn_ptr + 4]))
     } else {
         Some(0)
     };
-    let start = match conn_ptr.checked_add(hdr_size) {
-        Some(v) => v,
-        None => return (table, None),
-    };
+    let start = conn_ptr.checked_add(hdr_size)?;
     for (i, slot) in table.iter_mut().enumerate().take(count) {
         let off = start.saturating_add(i * 4);
         if let Some(b) = image.get(off..off + 4) {
@@ -427,7 +505,7 @@ fn parse_connector_table(
             }
         }
     }
-    (table, platform)
+    platform
 }
 
 /// Decodes the DCB 4.x Communication Control Block (CCB) I2C/AUX table (`_nv021802rm`).
@@ -907,21 +985,20 @@ impl PascalEvoTopologyStore {
         {
             return Some(NvStatus(0x1f)); // NV_ERR_INVALID_ARGUMENT
         }
-        let mut out_buf: [EvoOutput<'_>; MAX_BOARD_OUTPUTS] = core::array::from_fn(|_| EvoOutput {
-            dcb_index: core::hint::black_box(0),
-            display_id: 0,
-            rm_type: 0,
-            head_mask: 0,
-            connectors: &[],
-        });
-        let view = topo.build_view(
+        evo_control_core(
             board,
-            &mut out_buf,
+            topo,
+            topo.supported_mask,
+            topo.connector_table_version,
+            false,
             num_heads,
             available_head_mask,
             active_head_mask,
-        );
-        view.control(family, display_ip, cmd, params)
+            family,
+            display_ip,
+            cmd,
+            params,
+        )
     }
 }
 
