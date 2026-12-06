@@ -214,3 +214,8 @@ Each entry is written before the run and completed after it.
   (3722.2-3741.9); lower minimums (h2d 1.5, d2d 7.9 GB/s) are the 2-process parallel step sharing the GPU. The
   summarizer flagged lspci/nvidia-smi -q headings as errors: fixed (descriptive dumps are no longer scanned).
   Harness validated; the long soak (LAB_STRESS="cycles=10 minutes=30 processes=2") can follow.
+
+## 2026-12-06 — first long soak (stress arm), label m10-soak-1
+- gp106/dev ed6a36ea. LAB_STRESS="cycles=10 minutes=30 processes=2", modparams gp106_pmu=1
+  gp106_vbios_prom=1 gp106_boost=1, LAB_TIMEOUT=10800. Pre-checks: taint 14336, no D-state tasks. M10 stability baseline
+  before MSI/power telemetry land.
