@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06 ~08:45: antigravity 'Individual quota reached' (resets ~13:00) during T-M7B round 4 (ctx_26c4b12697c3 stopped; worktree gp106-m7b-builder-2 kept; retry task_f45518fb0252 after the reset). T-M5B4 (ctx_95bc0cab826b) still running at the time. pi: blocked for REA-heavy work by its provider's content filter pending the user's decision.
+
 - 2026-12-06: pi's T-M7B round 4 was stopped by OpenAI's content filter ('flagged for possible cybersecurity risk'; suggests applying for Daybreak access — the user's decision). Not rephrased to evade the filter. Round 4 handed to antigravity (ctx_26c4b12697c3, same worktree). pi's remaining eligibility for REA-heavy tasks is uncertain until the user decides.
 
 - 2026-12-06 08:20 status: T-M7B round 1 merged (49fb01ea: SEQ wire format confirmed on all 21 captures; builder open) and round 2 sent to pi (ROM->ClockManager mapping, complete family-3/4 scripts). T-M2G2 merged (23e67b54: 0x30000 top reservation resolved; replay 0x880/0x800 KiB off stock, GR attribute/PMA/console inputs open). T-M9D + T-M9E merged (f02960c6, ebbe5c35; Pascal dp_aux fixed, 293 AUX transactions decoded, HBR2 x4, SUPERVISOR 1/2/3 sequence) + orchestrator build fix a4ec8217; kernel gate FAILS on T-M9D's dispatch_evo_control (1,400 B frame, memcpy) and enumerate_into (memcpy): sent back to antigravity (ctx_580fba3490e5). gp106/dev does not pass the kernel gate until that lands. T-M5B4 running (antigravity ctx_95bc0cab826b).
