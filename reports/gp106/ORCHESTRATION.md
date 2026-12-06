@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06 afternoon: merged T-M10A stress harness (4c119a30; smoke passed on the card, summarizer fix ed6a36ea), T-M10B clock probe (3e8589a2; hardware runs queued after the soak), T-M2M MSI (834102e4, gp106_msi=1; gate green; CE status&enable per _nv039825rm spot-checked; hardware A/B queued). T-M10C lab report back to pi for a floor fix (ctx_af3b636b3f06). antigravity: T-M5C (ctx_50d53df1048b) and T-M7C (ctx_932dd671fc6f). Card: m10-soak-1 running; then clock probe (stock + rust), then MSI A/B.
+
 - 2026-12-06 13:05: back to DELEGATION. antigravity: T-M2M MSI (ctx_8e5a925be7fc, gp106-m2m-msi), T-M5C power telemetry (ctx_50d53df1048b, gp106-m5c-power). pi: T-M10A resumed (ctx_a517b6d5df36, gp106-m10a-stress). Next for antigravity when one frees: T-M7C, then T-M7B round 4 (task_f45518fb0252). Workers read ROADMAP-STATUS.md first. Policy now follows the orcastrate skill (~/.agents/skills/orcastrate): max 2 dispatches per provider.
 
 - 2026-12-06 ~09:00: pi hit its usage limit again during T-M10A (ctx_33199463d9f9 stopped; worktree gp106-m10a-stress kept; retry task_128cff0bcac6 after the reset). Both workers now at provider limits: antigravity until ~13:00, pi unknown (earlier reset took ~3.5 h).
