@@ -196,3 +196,8 @@ Each entry is written before the run and completed after it.
   0x205, 0x208f1105. Remaining: 0x20800406 (live timestamps, expected), 0x20801823 +0x28 0x453d03 vs stock 0x454d03
   (one bit, live LNKCAP; to explain), 0x20801218 (T-M2K), 0x20801303 heap (T-M2G2), 0x2080852e/a097/a612/a618/a61f
   (power/perf/fan, M5/M7).
+
+## 2026-12-06 — #611 TLB invalidate fix on hardware (rust arm), label tlb611
+- gp106/dev 6f6c726d: upstream #611 16c5d59b/de4822a7/3ddf1795 cherry-picked (wait for 0x100c80 bit 15
+  PRI_FIFO_EMPTY set, as 580's _nv040663rm does: test ah,0x80 / je loop). Same modparams as regress-0806. Pre-checks:
+  taint 14336, no D-state tasks; kernel gate passed (1016).
