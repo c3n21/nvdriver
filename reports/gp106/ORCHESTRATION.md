@@ -94,6 +94,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-06 15:20: **orchestrator handed to pi** at the user's request (reports/gp106/ORCHESTRATOR-HANDOFF.md). Workers for pi-orchestrator: antigravity only (no pi, no claude). Claude stops dispatching until the user wakes it.
+
 - 2026-12-06 15:05: wake-ups armed (session background timers, each < 2 h): ~15:35 antigravity reset -> dispatch T-M7B resume + T-M5F, T-M2O next; pi (ChatGPT Plus) reset ~18:10 per the user -> two chained legs; if T-M5G (ctx_4811b6824a00) stopped on the limit, resume it in worktree gp106-m5g-instrument with --retry-of. Timers die with the session; a new session must re-check worker state first.
 
 - 2026-12-06 ~14:35: merged T-M7C (c89035a4) and T-M5D (power fallback + combined session). antigravity (new account) quota reached again, reset ~15:30: T-M7B round 4 (task_f45518fb0252, worktree gp106-m7b-builder-2) and T-M2O (task_2dc0a9bb7bd5, worktree gp106-m2o-controls) stopped; resume both after the reset. pi free.
