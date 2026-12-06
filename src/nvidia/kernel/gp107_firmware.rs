@@ -2040,6 +2040,9 @@ enum PmuRun<'a> {
     /// Boot the PMU and bootstrap SEC2/FECS/GPCCS through its queue. No
     /// board table, VFE, voltage or clock request is ever sent.
     Session,
+    /// `Session` plus GP106 monitor-only PMGR board-power telemetry (`0x2a`/`0x26`/`0x27`/`0x28`,
+    /// `GPIO_INIT_CFG`, `PMGR_LOAD`; no `0x29` policy).
+    SessionWithPower,
     /// `Session` plus the GP107 clock policy built from the board VBIOS.
     Clock(&'a RuntimeClockBoard),
 }
@@ -2188,6 +2191,29 @@ impl RuntimeClockControl<'_, '_> {
     }
 }
 
+pub(crate) struct RuntimePowerControl<'lease, 'runtime> {
+    lease: &'lease GpuLease,
+    session: &'runtime mut pmu::Session,
+    power: &'runtime mut pmu::PowerMonitor,
+    aperture_lost: bool,
+}
+
+impl RuntimePowerControl<'_, '_> {
+    pub(crate) fn poll_mw(&mut self) -> Option<u32> {
+        if self.aperture_lost {
+            return None;
+        }
+        let mut guard = unsafe { self.lease.lock_register_io() }.ok()?;
+        let mut aperture = Aperture::open(&mut guard).ok()?;
+        let mw = self.session.poll_gp106_power(&mut aperture, self.power);
+        if aperture.close().is_err() {
+            self.aperture_lost = true;
+            return None;
+        }
+        mw
+    }
+}
+
 impl PreparedFirmware {
     /// Run with the verified golden context and its globals resident. The
     /// callback owns runtime BAR1 and must return only after unpublishing it.
@@ -2206,7 +2232,7 @@ impl PreparedFirmware {
             fb_bytes,
             graphics,
             PmuRun::Absent,
-            |resources, _| run(resources),
+            |resources, _, _| run(resources),
         )
         .map_err(|err| match err {
             Gp107ClockRunError::Fallback(error) | Gp107ClockRunError::Fatal(error) => error,
@@ -2231,7 +2257,29 @@ impl PreparedFirmware {
             fb_bytes,
             graphics,
             PmuRun::Session,
-            |resources, _| run(resources),
+            |resources, _, _| run(resources),
+        )
+    }
+
+    #[inline(never)]
+    pub(crate) fn run_runtime_with_pmu_power(
+        self,
+        lease: &GpuLease,
+        shadow: u64,
+        fb_bytes: u64,
+        graphics: &NonContextInit,
+        run: impl FnOnce(
+            &Gp107RuntimeResources,
+            &mut RuntimePowerControl<'_, '_>,
+        ) -> Result<(), Gp107RuntimeError>,
+    ) -> Result<(), Gp107ClockRunError> {
+        self.run_runtime_inner(
+            lease,
+            shadow,
+            fb_bytes,
+            graphics,
+            PmuRun::SessionWithPower,
+            |resources, _, power| run(resources, power.ok_or(Gp107RuntimeError::Clean(-5))?),
         )
     }
 
@@ -2254,7 +2302,7 @@ impl PreparedFirmware {
             fb_bytes,
             graphics,
             PmuRun::Clock(board),
-            |resources, control| run(resources, control.ok_or(Gp107RuntimeError::Clean(-5))?),
+            |resources, control, _| run(resources, control.ok_or(Gp107RuntimeError::Clean(-5))?),
         )
     }
 
@@ -2269,6 +2317,7 @@ impl PreparedFirmware {
         run: impl FnOnce(
             &Gp107RuntimeResources,
             Option<&mut RuntimeClockControl<'_, '_>>,
+            Option<&mut RuntimePowerControl<'_, '_>>,
         ) -> Result<(), Gp107RuntimeError>,
     ) -> Result<(), Gp107ClockRunError> {
         use Gp107ClockRunError::{Fallback, Fatal};
@@ -2287,35 +2336,21 @@ impl PreparedFirmware {
             None
         };
         let mut aperture = Aperture::open(&mut guard).map_err(Fatal)?;
-        let staged = core::mem::ManuallyDrop::new(ActiveAcrCycle::prepare(
-            self,
-            &mut aperture,
-            shadow,
-            fb_bytes,
-            owner_lease,
-            pmu_run.starts_pmu(),
-            pmu_baseline,
-        ));
-        let cycle = match &*staged {
-            Ok(cycle) => unsafe {
-                unsafe extern "C" {
-                    fn nv_rs_copy_owned(
-                        destination: *mut c_void,
-                        source: *const c_void,
-                        bytes: usize,
-                    );
-                }
-                // Move the owner into the aligned allocation without emitting a
-                // Rust memcpy through the GOT. The source is not dropped.
-                nv_rs_copy_owned(
-                    owner.cast(),
-                    (cycle as *const ActiveAcrCycle).cast(),
-                    core::mem::size_of::<ActiveAcrCycle>(),
-                );
-                &mut *owner
-            },
-            Err(error) => return aperture.close().map_err(Fatal).and(Err(*error)),
-        };
+        if let Err(error) = unsafe {
+            ActiveAcrCycle::prepare_into(
+                owner,
+                self,
+                &mut aperture,
+                shadow,
+                fb_bytes,
+                owner_lease,
+                pmu_run.starts_pmu(),
+                pmu_baseline,
+            )
+        } {
+            return aperture.close().map_err(Fatal).and(Err(error));
+        }
+        let cycle = unsafe { &mut *owner };
 
         let started = cycle.start(&mut aperture, graphics, pmu_run);
         let early_failure = match started {
@@ -2347,23 +2382,7 @@ impl PreparedFirmware {
         // per-GPU stash, not through Gp107RuntimeResources: a field there grows this
         // frame past the kernel gate's 1,024-byte bound. Cleared as soon as `run` returns.
         stash_pmu_build(pci, cycle);
-        let mut aperture_lost = false;
-        let result = cycle
-            .resources()
-            .map_err(Gp107RuntimeError::Clean)
-            .and_then(|resources| {
-                let mut control = cycle.clock.as_mut().and_then(|clock| {
-                    cycle.pmu.as_mut().map(|session| RuntimeClockControl {
-                        lease,
-                        session: session.get(),
-                        clock,
-                        aperture_lost: false,
-                    })
-                });
-                let result = run(&resources, control.as_mut());
-                aperture_lost = control.is_some_and(|control| control.aperture_lost);
-                result
-            });
+        let (result, aperture_lost) = cycle.serve(lease, run);
         clear_pmu_build(pci);
         if let Err(Gp107RuntimeError::Uncertain(error)) = result {
             reservation.retain(allocation);
@@ -2404,11 +2423,89 @@ struct ActiveAcrCycle {
     pmu: Option<pmu::SessionStorage>,
     pmu_running: bool,
     clock: Option<pmu::RuntimeClock>,
+    power: Option<pmu::PowerMonitor>,
     pmu_baseline: Option<[u32; 10]>,
     _owner_lease: GpuLease,
 }
 
 impl ActiveAcrCycle {
+    // Keep the staging slot out of the runtime frame (kernel stack gate).
+    // `owner` must point to a writable, aligned allocation for one uninitialized Self.
+    #[inline(never)]
+    unsafe fn prepare_into(
+        owner: *mut Self,
+        firmware: PreparedFirmware,
+        aperture: &mut Aperture<'_>,
+        shadow: u64,
+        fb_bytes: u64,
+        owner_lease: GpuLease,
+        with_pmu: bool,
+        pmu_baseline: Option<[u32; 10]>,
+    ) -> Result<(), Gp107ClockRunError> {
+        unsafe extern "C" {
+            fn nv_rs_copy_owned(destination: *mut c_void, source: *const c_void, bytes: usize);
+        }
+        let staged = core::mem::ManuallyDrop::new(Self::prepare(
+            firmware,
+            aperture,
+            shadow,
+            fb_bytes,
+            owner_lease,
+            with_pmu,
+            pmu_baseline,
+        ));
+        let cycle = match &*staged {
+            Ok(cycle) => cycle,
+            Err(error) => return Err(*error),
+        };
+        // Move the owner without emitting a Rust memcpy through the GOT.
+        unsafe {
+            nv_rs_copy_owned(
+                owner.cast(),
+                (cycle as *const Self).cast(),
+                core::mem::size_of::<Self>(),
+            );
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn serve(
+        &mut self,
+        lease: &GpuLease,
+        run: impl FnOnce(
+            &Gp107RuntimeResources,
+            Option<&mut RuntimeClockControl<'_, '_>>,
+            Option<&mut RuntimePowerControl<'_, '_>>,
+        ) -> Result<(), Gp107RuntimeError>,
+    ) -> (Result<(), Gp107RuntimeError>, bool) {
+        let resources = match self.resources() {
+            Ok(resources) => resources,
+            Err(error) => return (Err(Gp107RuntimeError::Clean(error)), false),
+        };
+        if let (Some(power), Some(session)) = (self.power.as_mut(), self.pmu.as_mut()) {
+            let mut power_control = RuntimePowerControl {
+                lease,
+                session: session.get(),
+                power,
+                aperture_lost: false,
+            };
+            let result = run(&resources, None, Some(&mut power_control));
+            (result, power_control.aperture_lost)
+        } else {
+            let mut control = self.clock.as_mut().and_then(|clock| {
+                self.pmu.as_mut().map(|session| RuntimeClockControl {
+                    lease,
+                    session: session.get(),
+                    clock,
+                    aperture_lost: false,
+                })
+            });
+            let result = run(&resources, control.as_mut(), None);
+            (result, control.is_some_and(|control| control.aperture_lost))
+        }
+    }
+
     #[inline(never)]
     fn prepare(
         firmware: PreparedFirmware,
@@ -2501,6 +2598,7 @@ impl ActiveAcrCycle {
             pmu,
             pmu_running: false,
             clock: None,
+            power: None,
             pmu_baseline,
             _owner_lease: owner_lease,
         })
@@ -2520,6 +2618,12 @@ impl ActiveAcrCycle {
             self.pmu_running = true;
             if let PmuRun::Clock(board) = pmu_run {
                 self.clock = Some(session.start_runtime_clock(aperture, &board.0)?);
+            } else if matches!(pmu_run, PmuRun::SessionWithPower) {
+                unsafe extern "C" {
+                    fn nv_rs_pci_gpu_id(pci: *mut c_void) -> u32;
+                }
+                let gpu_id = unsafe { nv_rs_pci_gpu_id(aperture.guard.pci_token()) };
+                self.power = Some(session.start_gp106_power(aperture, gpu_id)?);
             }
             Some(session)
         } else {
@@ -2602,6 +2706,9 @@ impl ActiveAcrCycle {
             let session = self.pmu.as_mut().ok_or(-5)?.get();
             if let Some(clock) = self.clock.as_mut() {
                 session.stop_runtime_clock(aperture, clock)?;
+            }
+            if self.power.take().is_some() {
+                session.stop_gp106_power(aperture);
             }
             session.stop(aperture)?;
             self.pmu_running = false;

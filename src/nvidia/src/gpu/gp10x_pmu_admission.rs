@@ -72,6 +72,17 @@ pub const fn gp106_boost_admitted(
     }
 }
 
+/// Whether M5C monitor-only GP106 board-power telemetry is admitted. Requires
+/// `gp106_pmu_power=1`, `gp106_pmu=1`, and `gp106_vbios_prom=1` on `ChipId::Gp106`.
+pub const fn gp106_power_admitted(
+    chip: ChipId,
+    gp106_pmu: bool,
+    gp106_vbios_prom: bool,
+    gp106_pmu_power: bool,
+) -> Result<bool, u32> {
+    gp106_boost_admitted(chip, gp106_pmu, gp106_vbios_prom, gp106_pmu_power)
+}
+
 /// NVIDIA firmware packs and the chip-specific NVDEC LS records in them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PmuFirmwareSet {
@@ -228,6 +239,18 @@ mod tests {
         assert_eq!(
             gp106_boost_admitted(ChipId::Gp106, true, false, true),
             Err(GP106_BOOST_ERR_NO_PROM)
+        );
+        assert_eq!(
+            gp106_power_admitted(ChipId::Gp106, true, true, false),
+            Ok(false)
+        );
+        assert_eq!(
+            gp106_power_admitted(ChipId::Gp106, true, true, true),
+            Ok(true)
+        );
+        assert_eq!(
+            gp106_power_admitted(ChipId::Gp106, false, true, true),
+            Err(GP106_BOOST_ERR_NO_PMU)
         );
         assert_eq!(
             gp106_boost_admitted(ChipId::Gp106, false, false, true),

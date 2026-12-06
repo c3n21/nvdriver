@@ -15,10 +15,11 @@ use nv_rs_core::gpu::gp107_clock_transition::{
 };
 use nv_rs_core::gpu::gp107_pmu_init::Framebuffer;
 use nv_rs_core::gpu::{
-    gp106_therm, gp107_clock_control, gp107_clock_domains, gp107_clock_fll, gp107_clock_points,
-    gp107_clock_programs, gp107_clock_pstate, gp107_clock_thermal, gp107_clock_transition,
-    gp107_clock_vfe, gp107_clock_vin, gp107_pmu_init, gp107_voltage, gr_level, pmu_bar2,
-    pmu_events, pmu_fbq, pmu_irq_service, pmu_level, pmu_ls_start, pmu_unload, pmu_volt,
+    gp106_pmgr, gp106_therm, gp107_clock_control, gp107_clock_domains, gp107_clock_fll,
+    gp107_clock_points, gp107_clock_programs, gp107_clock_pstate, gp107_clock_thermal,
+    gp107_clock_transition, gp107_clock_vfe, gp107_clock_vin, gp107_pmu_init, gp107_voltage,
+    gr_level, pmu_bar2, pmu_events, pmu_fbq, pmu_irq_service, pmu_level, pmu_ls_start, pmu_unload,
+    pmu_volt,
 };
 
 use super::{
@@ -226,6 +227,12 @@ struct ClockTables<'a> {
 
 pub(super) struct RuntimeClock {
     storage: ImageBuffer,
+}
+
+pub(super) struct PowerMonitor {
+    pub(super) status_buf: ImageBuffer,
+    pub(super) chan_mask: u32,
+    pub(super) total_mask: u32,
 }
 
 struct RuntimeClockData {
@@ -1181,6 +1188,243 @@ impl Session {
                 self.reset_on_stop = !vfe_touched && self.transport.has_failed();
                 Err(StartError::Init(error))
             }
+        }
+    }
+
+    /// Uploads GP106 monitor-only PMGR classes (`0x2a`, `0x26`, `0x27`, `0x28`) in stock's
+    /// order, then `GPIO_INIT_CFG` (`op = 4`) and `PMGR_LOAD` (`op = 2`). Class `0x29`
+    /// (`PWR_POLICY`) is withheld by design.
+    #[inline(never)]
+    pub(super) fn start_gp106_power(
+        &mut self,
+        aperture: &mut Aperture<'_>,
+        gpu_id: u32,
+    ) -> Result<PowerMonitor, StartError> {
+        let mut io = PmuIo {
+            aperture,
+            framebuffer: self.framebuffer,
+            tables: &[],
+            saved_gating: self.gating,
+            clock: LinuxClock,
+        };
+        let result = Self::configure_gp106_power(&mut io, &mut self.transport, gpu_id);
+        match result {
+            Ok(power) => Ok(power),
+            Err(error) => {
+                io.note(0x4c47_027f, error as u32);
+                self.reset_on_stop = self.transport.has_failed();
+                Err(StartError::Init(error))
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn configure_gp106_power(
+        io: &mut PmuIo<'_, '_>,
+        transport: &mut pmu_fbq::Transport,
+        gpu_id: u32,
+    ) -> Result<PowerMonitor, i32> {
+        use pmu_fbq::Queue;
+
+        let capacity = crate::gp106_vbios::prom_copy_capacity()?;
+        let mut image = ImageBuffer::allocate(capacity)?;
+        let (len, pointers) = crate::gp106_vbios::copy_prom_into(gpu_id, image.bytes_mut())?;
+        let rom = &image.bytes()[..len];
+
+        let ina = gp106_pmgr::parse_ina3221_vbios(rom, pointers).map_err(|e| errno(e.status()))?;
+
+        let mut scratch = ImageBuffer::allocate(gp106_pmgr::SS_SIZE_PWR_DEVICE_SET)?;
+        let buf = scratch.bytes_mut();
+
+        // 1. Class 0x2a (I2C_DEVICE).
+        {
+            let arr: &mut [u8; gp106_pmgr::SS_SIZE_I2C_DEVICE_SET] = (&mut buf
+                [..gp106_pmgr::SS_SIZE_I2C_DEVICE_SET])
+                .try_into()
+                .map_err(|_| -22)?;
+            gp106_pmgr::serialize_pmgr_i2c_device_group(ina, arr);
+        }
+        BoardGroups::upload_group(
+            io,
+            transport,
+            nv_rs_core::gpu::pmu_pmgr::UNIT_PMGR,
+            gp106_pmgr::CLASS_I2C_DEVICE,
+            gp106_pmgr::SS_OFF_I2C_DEVICE_SET,
+            gp106_pmgr::SCRATCH_I2C_DEVICE_SET,
+            &buf[..gp106_pmgr::SS_SIZE_I2C_DEVICE_SET],
+            0x4c47_0270,
+        )
+        .map_err(errno)?;
+
+        // 2. Class 0x26 (PWR_EQUATION).
+        {
+            let arr: &mut [u8; gp106_pmgr::SS_SIZE_PWR_EQUATION_SET] = (&mut buf
+                [..gp106_pmgr::SS_SIZE_PWR_EQUATION_SET])
+                .try_into()
+                .map_err(|_| -22)?;
+            gp106_pmgr::serialize_pmgr_pwr_equation_group_from_rom(rom, pointers, arr)
+                .map_err(|e| errno(e.status()))?;
+        }
+        BoardGroups::upload_group(
+            io,
+            transport,
+            nv_rs_core::gpu::pmu_pmgr::UNIT_PMGR,
+            gp106_pmgr::CLASS_PWR_EQUATION,
+            gp106_pmgr::SS_OFF_PWR_EQUATION_SET,
+            gp106_pmgr::SCRATCH_PWR_EQUATION_SET,
+            &buf[..gp106_pmgr::SS_SIZE_PWR_EQUATION_SET],
+            0x4c47_0271,
+        )
+        .map_err(errno)?;
+
+        // 3. Class 0x27 (PWR_DEVICE).
+        {
+            let arr: &mut [u8; gp106_pmgr::SS_SIZE_PWR_DEVICE_SET] = (&mut buf
+                [..gp106_pmgr::SS_SIZE_PWR_DEVICE_SET])
+                .try_into()
+                .map_err(|_| -22)?;
+            gp106_pmgr::serialize_pmgr_pwr_device_group_from_rom(rom, pointers, ina, arr)
+                .map_err(|e| errno(e.status()))?;
+        }
+        BoardGroups::upload_group(
+            io,
+            transport,
+            nv_rs_core::gpu::pmu_pmgr::UNIT_PMGR,
+            gp106_pmgr::CLASS_PWR_DEVICE,
+            gp106_pmgr::SS_OFF_PWR_DEVICE_SET,
+            gp106_pmgr::SCRATCH_PWR_DEVICE_SET,
+            &buf[..gp106_pmgr::SS_SIZE_PWR_DEVICE_SET],
+            0x4c47_0272,
+        )
+        .map_err(errno)?;
+
+        // 4. Class 0x28 (PWR_CHANNEL + PWR_CHRELATIONSHIP).
+        let (chan_mask, total_mask) = {
+            let arr: &mut [u8; gp106_pmgr::SS_SIZE_PWR_CHANNEL_SET] = (&mut buf
+                [..gp106_pmgr::SS_SIZE_PWR_CHANNEL_SET])
+                .try_into()
+                .map_err(|_| -22)?;
+            gp106_pmgr::serialize_pmgr_pwr_channel_group_from_rom(rom, pointers, arr)
+                .map_err(|e| errno(e.status()))?
+        };
+        BoardGroups::upload_group(
+            io,
+            transport,
+            nv_rs_core::gpu::pmu_pmgr::UNIT_PMGR,
+            gp106_pmgr::CLASS_PWR_CHANNEL,
+            gp106_pmgr::SS_OFF_PWR_CHANNEL_SET,
+            gp106_pmgr::SCRATCH_PWR_CHANNEL_SET,
+            &buf[..gp106_pmgr::SS_SIZE_PWR_CHANNEL_SET],
+            0x4c47_0273,
+        )
+        .map_err(errno)?;
+
+        // 5. op = 4 (GPIO_INIT_CFG).
+        {
+            let rpc: &mut [u8; gp106_pmgr::RPC_SIZE_GPIO_INIT_CFG] = (&mut buf
+                [..gp106_pmgr::RPC_SIZE_GPIO_INIT_CFG])
+                .try_into()
+                .map_err(|_| -22)?;
+            gp106_pmgr::build_gpio_init_cfg_rpc_from_rom(rom, rpc)
+                .map_err(|e| errno(e.status()))?;
+            let status = transport
+                .execute_with_scratch(io, Queue::Low, rpc, 0)
+                .map_err(errno)?;
+            io.note(0x4c47_0274, status.0);
+            if status != NvStatus::OK {
+                return Err(errno(status));
+            }
+        }
+
+        // 6. op = 2 (PMGR_LOAD, patch_mask = 0).
+        {
+            let mut load = gp106_pmgr::build_pmgr_load_rpc();
+            let status = transport
+                .execute_with_scratch(io, Queue::Low, &mut load, 0)
+                .map_err(errno)?;
+            io.note(0x4c47_0275, status.0);
+            if status != NvStatus::OK {
+                return Err(errno(status));
+            }
+        }
+
+        let status_buf = ImageBuffer::allocate(gp106_pmgr::SS_SIZE_PWR_MONITOR_STATUS)?;
+        let mut power = PowerMonitor {
+            status_buf,
+            chan_mask,
+            total_mask,
+        };
+        if let Ok(Some(mw)) = Self::poll_gp106_power_inner(io, transport, &mut power) {
+            io.note(0x4c47_0276, mw);
+        }
+        Ok(power)
+    }
+
+    #[inline(never)]
+    fn poll_gp106_power_inner(
+        io: &mut PmuIo<'_, '_>,
+        transport: &mut pmu_fbq::Transport,
+        power: &mut PowerMonitor,
+    ) -> Result<Option<u32>, NvStatus> {
+        use pmu_fbq::{Io, Queue};
+        let buf: &mut [u8; gp106_pmgr::SS_SIZE_PWR_MONITOR_STATUS] = power
+            .status_buf
+            .bytes_mut()
+            .try_into()
+            .map_err(|_| NvStatus::INVALID_ARGUMENT)?;
+        gp106_pmgr::init_pwr_monitor_get_status_buf(power.chan_mask, buf);
+        io.surface_write(gp106_pmgr::SS_OFF_PWR_MONITOR_STATUS, buf)?;
+        let mut rpc = gp106_pmgr::build_pwr_monitor_get_status_rpc();
+        let status = transport.execute_with_scratch(
+            io,
+            Queue::Low,
+            &mut rpc,
+            gp106_pmgr::SCRATCH_PWR_MONITOR_STATUS,
+        )?;
+        if status != NvStatus::OK {
+            return Err(status);
+        }
+        io.surface_read(gp106_pmgr::SS_OFF_PWR_MONITOR_STATUS, buf)?;
+        Ok(gp106_pmgr::parse_pwr_monitor_get_status_mw(
+            buf,
+            power.total_mask,
+        ))
+    }
+
+    #[inline(never)]
+    pub(super) fn poll_gp106_power(
+        &mut self,
+        aperture: &mut Aperture<'_>,
+        power: &mut PowerMonitor,
+    ) -> Option<u32> {
+        let mut io = PmuIo {
+            aperture,
+            framebuffer: self.framebuffer,
+            tables: &[],
+            saved_gating: self.gating,
+            clock: LinuxClock,
+        };
+        Self::poll_gp106_power_inner(&mut io, &mut self.transport, power)
+            .ok()
+            .flatten()
+    }
+
+    #[inline(never)]
+    pub(super) fn stop_gp106_power(&mut self, aperture: &mut Aperture<'_>) {
+        use pmu_fbq::Queue;
+        let mut io = PmuIo {
+            aperture,
+            framebuffer: self.framebuffer,
+            tables: &[],
+            saved_gating: self.gating,
+            clock: LinuxClock,
+        };
+        let mut unload = gp106_pmgr::build_pmgr_unload_rpc();
+        if let Ok(status) = self
+            .transport
+            .execute_with_scratch(&mut io, Queue::Low, &mut unload, 0)
+        {
+            io.note(0x4c47_0277, status.0);
         }
     }
 

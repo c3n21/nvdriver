@@ -75,6 +75,7 @@ pub mod gmmu_fault_buffer_size;
 pub mod gp106_acr;
 pub mod gp106_acr_verify;
 pub mod gp106_early;
+pub mod gp106_pmgr;
 pub mod gp106_sec2_boot;
 pub mod gp106_sec2_control;
 pub mod gp106_sec2_inputs;

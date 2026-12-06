@@ -21,7 +21,7 @@ CHANNEL_MASK = 0xCDB
 CHANNELS = [i for i in range(32) if CHANNEL_MASK & (1 << i)]
 SET_DIGESTS = {
     0x2A: '94ee4a713c5dc9ddb2e3b1080df7abfe9afe87dfdbc3b9a46b740a5e7a4a0014',
-    0x27: '2f5a01fc8e98d19baf17313d4cfebc2cc8ade1ec12443c47104d798f7dbb008d',
+    0x27: '034018d269b4d0e1c8f0865bfe6214d98135eb5fbd72f21f162b66202e00b2e7',
     0x28: 'b45a2a7f5fa76907577d005fa1cb6c9813bf1fc90fdc3cf017d4a72b784d8892',
 }
 POLICY_FIXTURE_DIGESTS = SET_DIGESTS | {
@@ -80,9 +80,13 @@ def construct_monitor(gpu, rom, policy_fixture=False):
     pointer_return('_nv053004rm', 0)
     h.wq(gpu + 0x20E8, h.allocate(0x1000))
     h.wq(gpu + 0x20D8, h.allocate(0x4000))  # dry GPIO fixture; no pins/routes installed
+    h.wd(bios + 0x510, 0x41)
+    mapped_0xcb = h.call('_nv059995rm', bios, 0, 0xCB)
+    h.install(h.by_name['_nv016359rm'], lambda args: mapped_0xcb if args[1] == 0x200 else 0xFFFFFFFF)
+    h.install(h.by_name['_nv030019rm'], lambda args: 1 if (args[1] == mapped_0xcb and args[2] == 0x200) else 0)
     bus = h.allocate(0x1000)
     h.wq(gpu + 0x2078, bus)
-    h.wq(bus + 0x188, h.by_name['_nv051531rm'])  # optional hardware registration: 0x56
+    h.wq(bus + 0x188, h.by_name['_nv059273rm'])  # OBJTHERM HAL for GP106 BA13HW
     dcb = h.allocate(0x3C)
     assert h.call('_nv000066rm', gpu, dcb, int.from_bytes(rom[0x36:0x38], 'little')) == 0
     extdev = h.d(dcb + 0x20)
@@ -93,6 +97,13 @@ def construct_monitor(gpu, rom, policy_fixture=False):
     assert h.cpu.mem_read(pmgr + 0x2E0, 1) == b'\x01'
     for name in ('_nv051675rm', '_nv051664rm', '_nv051697rm'):
         assert h.call(name, gpu, pmgr) == 0, name
+    perf = h.allocate(0x3000)
+    h.wq(gpu + 0x2058, perf)
+    h.wq(perf + 0x14B8, h.allocate(0x400))
+    perf_get = h.by_name['_nv051573rm']
+    h.install(perf_get, lambda args: (h.wd(args[3], 0x1A5E0), 0)[1] if args[2] == 0x12 else 0x56)
+    h.wq(perf + 0x198, perf_get)
+    assert h.call('_nv051501rm', gpu, pmgr) == 0
     if policy_fixture:
         assert h.q(pmgr + 0x260) == h.by_name['_nv051656rm']  # GP106 no-op patch method
         assert h.d(pmgr + 0x29C8) == 0
@@ -100,9 +111,6 @@ def construct_monitor(gpu, rom, policy_fixture=False):
         # no programmed Therm provider and no silicon registration.
         h.wq(gpu + 0x20E0, h.allocate(0x8000))
         h.wq(gpu + 0x2068, h.allocate(0x8DA44))
-        perf = h.allocate(0x3000)
-        h.wq(gpu + 0x2058, perf)
-        h.wq(perf + 0x14B8, h.allocate(0x400))
         for name in ('_nv051579rm', '_nv051734rm'):
             assert h.call(name, gpu, pmgr) == 0, name
         lookup = h.q(pmgr + 0xE40)
