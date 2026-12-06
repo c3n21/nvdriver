@@ -264,3 +264,9 @@ Each entry is written before the run and completed after it.
 ## 2026-12-06 — m5g-power-only (instrumented power-only run), gp106/dev 129339cb
 - Purpose: capture the T-M5G notes (4c470287..028e, 4c4702a6/a7) at the PMGR 0x26 failure and in rollback. Expected guest
   failure (power path); host safety via run.sh. Pre-checks: taint 14336, no D-state tasks.
+- Result m5g-power-only (20261206-150828-rust-m5g-power-only): host clean (taint 14336 -> 14336, host_after=ok); guest power failure as before
+  (smi_q/baseline/rmmod fail). New notes saved as m5g-notes.txt in the results dir. Class 0x2a: post 0x203, normal
+  reply (falcon CPUCTL 0x10a100 = 0x40). Class 0x26: post 0x304, step status 0x40 after 0xa6 wait iterations, then CPUCTL
+  reads **0x11 and 0x50** [I: bit 4 HALTED] -> the PMU firmware most likely halts on the 0x26 SET rather than refusing or not
+  replying. Supports the missing-prerequisite hypothesis (stock posts unit 0x13 x4 and others before PMGR; our power-only
+  path uploads PMGR without the VOLT/CLK/VFE tables): handed to T-M5F (antigravity) as hardware evidence.
