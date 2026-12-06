@@ -1598,8 +1598,8 @@ pub(crate) fn effective_force_pcie_gen(pci: *mut core::ffi::c_void) -> u32 {
     let (mut domain, mut bus, mut dev, mut func) = (0u16, 0u8, 0u8, 0u8);
     if unsafe { nv_rs_pci_bdf(pci, &mut domain, &mut bus, &mut dev, &mut func) } {
         let mut buf = [core::mem::MaybeUninit::<u8>::uninit(); 256];
-        let n = unsafe { nv_rs_force_pcie_gen_map_copy(buf.as_mut_ptr().cast::<u8>(), 256) }
-            .min(256);
+        let n =
+            unsafe { nv_rs_force_pcie_gen_map_copy(buf.as_mut_ptr().cast::<u8>(), 256) }.min(256);
         if n > 0 {
             let slice = unsafe { core::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), n) };
             return nv_rs_core::gpu::pcie_bif::effective_pcie_gen_for_bdf(
@@ -2271,9 +2271,9 @@ impl PascalFlushOwnerStore {
         let target = &mut unsafe { &mut *PASCAL_FLUSH_OWNERS.0.get() }[slot];
         let result = if matches!(target, Some(PascalFlushOwnerState::Retiring(owner)) if *owner == pci)
         {
-            *target = retained.map(PascalFlushOwnerState::Retained).or_else(|| {
-                reserve.then_some(PascalFlushOwnerState::Reserved(pci))
-            });
+            *target = retained
+                .map(PascalFlushOwnerState::Retained)
+                .or_else(|| reserve.then_some(PascalFlushOwnerState::Reserved(pci)));
             Ok(())
         } else {
             Err(-16)
@@ -2349,8 +2349,12 @@ impl PascalFlushPage {
                 return Err(error.0);
             }
         };
-        if mapping.address == 0 || mapping.address % FLUSH_BYTES != 0
-            || mapping.address.checked_add(FLUSH_BYTES).is_none_or(|end| end > 1u64 << 32)
+        if mapping.address == 0
+            || mapping.address % FLUSH_BYTES != 0
+            || mapping
+                .address
+                .checked_add(FLUSH_BYTES)
+                .is_none_or(|end| end > 1u64 << 32)
         {
             dma.unmap(&backing, &mapping).map_err(|e| e.0)?;
             dma.release(&backing).map_err(|e| e.0)?;
@@ -2381,7 +2385,10 @@ impl PascalFlushPage {
 
     fn retire(self, guard: &mut LockedGpuRegisters) -> Result<(), PascalFlushRetireFailure> {
         if let Err(error) = PascalFlushOwnerStore::begin_retire(&self) {
-            return Err(PascalFlushRetireFailure { error, owner: Some(self) });
+            return Err(PascalFlushRetireFailure {
+                error,
+                owner: Some(self),
+            });
         }
         let slot = self.owner_slot;
         let pci = self.pci;
@@ -2402,24 +2409,48 @@ impl PascalFlushPage {
         }
         let status = unsafe { nv_rs_pci_quiesce_dma(guard.pci_token()) };
         if status != 0 {
-            return Err(PascalFlushRetireFailure { error: status, owner: Some(self) });
+            return Err(PascalFlushRetireFailure {
+                error: status,
+                owner: Some(self),
+            });
         }
         // Do not republish the previous driver's retired IOVA. Keep the
         // new mapping alive if clearing the register cannot be verified.
         let idle = match guard.read(0x88004) {
             Ok(idle) => idle,
-            Err(error) => return Err(PascalFlushRetireFailure { error, owner: Some(self) }),
+            Err(error) => {
+                return Err(PascalFlushRetireFailure {
+                    error,
+                    owner: Some(self),
+                })
+            }
         };
         if idle == u32::MAX || (idle & 0xfff0_0000) == 0xbad0_0000 || idle & 4 != 0 {
-            return Err(PascalFlushRetireFailure { error: -5, owner: Some(self) });
+            return Err(PascalFlushRetireFailure {
+                error: -5,
+                owner: Some(self),
+            });
         }
         if let Err(error) = guard.write(FLUSH_ADDRESS_REGISTER, 0) {
-            return Err(PascalFlushRetireFailure { error, owner: Some(self) });
+            return Err(PascalFlushRetireFailure {
+                error,
+                owner: Some(self),
+            });
         }
         match guard.read(FLUSH_ADDRESS_REGISTER) {
             Ok(0) => {}
-            Ok(_) => return Err(PascalFlushRetireFailure { error: -5, owner: Some(self) }),
-            Err(error) => return Err(PascalFlushRetireFailure { error, owner: Some(self) }),
+            Ok(_) => {
+                return Err(PascalFlushRetireFailure {
+                    error: -5,
+                    owner: Some(self),
+                })
+            }
+            Err(error) => {
+                return Err(PascalFlushRetireFailure {
+                    error,
+                    owner: Some(self),
+                })
+            }
         }
         // All device reachability checks above have succeeded. Let the one
         // owned DMA context retire its mapping, backing and PCI reference as a
@@ -2526,7 +2557,12 @@ fn serve_gp107_runtime(
     unsafe {
         let _api = ApiGuard::acquire();
         if let Err(error) = crate::rmapi_node::activate_legacy_runtime(
-            pci, profile, resources.template_bytes, fb_bytes, true, Some(resources),
+            pci,
+            profile,
+            resources.template_bytes,
+            fb_bytes,
+            true,
+            Some(resources),
         ) {
             return if crate::rmapi_node::legacy_bar1_retained(pci) {
                 Err(Gp107RuntimeError::Uncertain(error))
@@ -2535,7 +2571,18 @@ fn serve_gp107_runtime(
             };
         }
         nv_rs_bringup_note(pci, NOTE_LEGACY_STAGE, 3);
+        unsafe extern "C" {
+            fn nv_rs_gp106_msi() -> bool;
+        }
+        let gp106_msi = profile.id == nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106
+            && unsafe { nv_rs_gp106_msi() };
+        if gp106_msi {
+            crate::gp102_events::start(pci);
+        }
         let stopped = park_legacy_runtime(pci, clock);
+        if gp106_msi {
+            crate::gp102_events::stop(pci);
+        }
         crate::rmapi_node::deactivate_runtime_checked(pci, !stopped)
             .map_err(Gp107RuntimeError::Uncertain)
     }
@@ -2587,7 +2634,11 @@ fn try_gp107_runtime_clock(
     };
     note_gp107_firmware(pci, &firmware)?;
     let result = firmware.run_runtime_with_clock(
-        lease, shadow, fb_bytes, graphics, &board,
+        lease,
+        shadow,
+        fb_bytes,
+        graphics,
+        &board,
         |resources, clock| serve_gp107_runtime(pci, profile, fb_bytes, resources, Some(clock)),
     );
     note_gp107_retirement(pci);
@@ -2724,7 +2775,11 @@ fn try_gp107_signed_runtime(
     if fb_bytes <= 512 << 20 {
         const NOTE_GP107_INSUFFICIENT_VRAM_MIB: u32 = 0x4c47_0026;
         unsafe {
-            nv_rs_bringup_note(pci, NOTE_GP107_INSUFFICIENT_VRAM_MIB, (fb_bytes >> 20) as u32)
+            nv_rs_bringup_note(
+                pci,
+                NOTE_GP107_INSUFFICIENT_VRAM_MIB,
+                (fb_bytes >> 20) as u32,
+            )
         };
         return Err(-19);
     }
@@ -2735,7 +2790,8 @@ fn try_gp107_signed_runtime(
         return Ok(false);
     }
     let protected = shadow.checked_add(0x40000).ok_or(-19)?;
-    let graphics = match unsafe { crate::gp107_gr::NonContextInit::request(pci, profile.id, true) } {
+    let graphics = match unsafe { crate::gp107_gr::NonContextInit::request(pci, profile.id, true) }
+    {
         Ok(graphics) => graphics,
         Err(-2) => return Ok(false),
         Err(error) => return Err(error),
@@ -2750,11 +2806,12 @@ fn try_gp107_signed_runtime(
     {
         return Ok(true);
     }
-    let firmware = match unsafe { gp107_firmware::prepare(profile.id, pci, shadow, protected, debug) } {
-        Ok(firmware) => firmware,
-        Err(-2) => return Ok(false),
-        Err(error) => return Err(error),
-    };
+    let firmware =
+        match unsafe { gp107_firmware::prepare(profile.id, pci, shadow, protected, debug) } {
+            Ok(firmware) => firmware,
+            Err(-2) => return Ok(false),
+            Err(error) => return Err(error),
+        };
     note_gp107_firmware(pci, &firmware)?;
     let result = firmware.run_runtime(lease, shadow, fb_bytes, &graphics, |resources| {
         serve_gp107_runtime(pci, profile, fb_bytes, resources, None)
@@ -2793,7 +2850,14 @@ fn boot_maxwell_pascal_pre_gsp_inner(
         crate::gp106_vbios::capture(lease);
     }
     #[cfg(not(nv_rs_edu_guest))]
-    if runtime && matches!(profile.id, nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp102 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp104 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106 | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp107)
+    if runtime
+        && matches!(
+            profile.id,
+            nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp102
+                | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp104
+                | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106
+                | nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp107
+        )
         && try_gp107_signed_runtime(lease, profile)?
     {
         return Ok(());
@@ -3306,24 +3370,24 @@ fn apply_opt_in_gddr5x_timings(
     guard: &mut LockedGpuRegisters,
 ) -> Gddr5xApplyOutcome {
     use nv_rs_core::gpu::gddr5x_timings::{
-        Gddr5xTimingError, Gddr5xTimingProfile, apply_profile, effective_profile_for_bdf,
+        apply_profile, effective_profile_for_bdf, Gddr5xTimingError, Gddr5xTimingProfile,
     };
     let global_raw = unsafe { nv_rs_gddr5x_timing_profile() };
     let mut map_buf = core::mem::MaybeUninit::<[u8; 256]>::uninit();
-    let map_len = unsafe { nv_rs_gddr5x_timing_map_copy(map_buf.as_mut_ptr().cast::<u8>(), 256) }
-        .min(256);
+    let map_len =
+        unsafe { nv_rs_gddr5x_timing_map_copy(map_buf.as_mut_ptr().cast::<u8>(), 256) }.min(256);
     let mut dom = 0u16;
     let mut bus = 0u8;
     let mut dev = 0u8;
     let mut func = 0u8;
-    let target = if map_len > 0
-        && unsafe { nv_rs_pci_bdf(pci, &mut dom, &mut bus, &mut dev, &mut func) }
-    {
-        let map_slice = unsafe { core::slice::from_raw_parts(map_buf.as_ptr().cast::<u8>(), map_len) };
-        effective_profile_for_bdf(global_raw, map_slice, dom, bus, dev, func)
-    } else {
-        Gddr5xTimingProfile::from_raw(global_raw).unwrap_or(Gddr5xTimingProfile::Stock)
-    };
+    let target =
+        if map_len > 0 && unsafe { nv_rs_pci_bdf(pci, &mut dom, &mut bus, &mut dev, &mut func) } {
+            let map_slice =
+                unsafe { core::slice::from_raw_parts(map_buf.as_ptr().cast::<u8>(), map_len) };
+            effective_profile_for_bdf(global_raw, map_slice, dom, bus, dev, func)
+        } else {
+            Gddr5xTimingProfile::from_raw(global_raw).unwrap_or(Gddr5xTimingProfile::Stock)
+        };
     if target == Gddr5xTimingProfile::Stock {
         return Gddr5xApplyOutcome::Unchanged;
     }
