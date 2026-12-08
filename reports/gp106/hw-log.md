@@ -276,3 +276,11 @@ Each entry is written before the run and completed after it.
 **2026-12-08: hardware hold lifted (user decision).** VFIO lab runs are allowed again, including vfio-pci's own slot reset at
 guest start/stop (as in every lab run since 2026-12-05). The prohibition stands for resets we would trigger ourselves (sysfs
 reset/remove, setpci bridge resets), per AGENTS.md §2.
+
+## 2026-12-08 — regress-1208 (rust, standard config), gp106/dev cb234356
+- First run after the hardware hold. Host now on 7.3.6-zen1 (rebooted since 12-06): baseline taint **10240** (bits 11 and 13;
+  bit 12 "out-of-tree module" no longer set; no oops/warn bits), was 14336. No D-state tasks, both functions on vfio-pci,
+  kernel gate passed (1016). Modparams gp106_pmu=1 gp106_vbios_prom=1 gp106_boost=1 pascal_link_train=3 gp106_msi=1.
+- Result regress-1208: **PASS** (lab_report). taint 10240 -> 10240, host_after=ok. CUDA verified, fp32 3726.7 GFLOPS, SM probe
+  1506.0 MHz, Gen3 h2d 11.08 / d2h 8.99 GB/s, kernel_copy 16.42 GB/s, 17/162 known control diffs (0 new), cuda_basic
+  ioctl sequence equal to stock. Hardware validation resumed.

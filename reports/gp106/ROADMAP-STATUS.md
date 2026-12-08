@@ -1,6 +1,6 @@
 # GP106 roadmap status (read first)
 
-Updated 2026-12-06 by the orchestrator. Branch `gp106/dev`; full history in ORCHESTRATION.md and hw-log.md.
+Updated 2026-12-08 by the orchestrator. Branch `gp106/dev`; full history in ORCHESTRATION.md and hw-log.md.
 
 ## Verified on the card [HW]
 - CUDA verified; Boost core to the VBIOS VPState point (**programmed 1506 MHz**; 1708.5 MHz is only stock's static clock
@@ -18,6 +18,12 @@ Updated 2026-12-06 by the orchestrator. Branch `gp106/dev`; full history in ORCH
   (explains 8 of 30 PMGR bytes) and its governor loop (GP106 constants); #554 MCLK execution framework (no data);
   #332 lifecycle subset, #568 (after REA).
 - Reject: #658, #659 (no Pascal EVO hardware), #525, #554 trace data, #524 code.
+
+## Since 2026-12-06
+- M7: the stock builder oracle reproduces capture 13 (P8 -> P0) **byte for byte** (tools/gp106/mclk_switch_oracle.py, m7b report). Next: the Rust builder + ignored board test, then capture 14 and submission via the T-M7C framework.
+- MSI verified (0 polls; CUDA ioctl sequence equal to stock). Stock under load: SM ~1993 MHz, memory 3802 MHz (P2), ~78 W.
+- Power telemetry (gp106_pmu_power=1): serializers byte-exact, but the PMU halts on the 0x26 SET (missing prerequisites; T-M5F report-only). Do not enable.
+- Upstream sync (T-M10E/T-M10F): candidate branch gp106-upstream-sync, being finished.
 
 ## Open by milestone
 - M7 memory clock (largest gap: DRAM 11 % of stock): builder REA (T-M7B, round 4 pending) + framework (T-M7C).
