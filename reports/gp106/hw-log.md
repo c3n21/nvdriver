@@ -2,6 +2,8 @@
 
 Each entry is written before the run and completed after it.
 
+**2026-12-06 takeover hold (no hardware run):** The user prohibited GPU resets and rebinds. The VFIO baseline below records a slot reset at guest start/stop, so the lab regression is on hold. No GPU or driver health probe was run at takeover.
+
 ## 2026-12-04T21:29:34+01:00 — stock 580.178.04 baseline in VFIO guest
 - Purpose: VBIOS dump, stock nvidia-smi/clock/PCIe facts, verified CUDA baseline (tools/gp106/vfio-lab, arm=stock).
 - Host before: taint=10240, GPU+audio on vfio-pci, no NVIDIA D-state tasks, no QEMU running.
@@ -270,3 +272,7 @@ Each entry is written before the run and completed after it.
   reads **0x11 and 0x50** [I: bit 4 HALTED] -> the PMU firmware most likely halts on the 0x26 SET rather than refusing or not
   replying. Supports the missing-prerequisite hypothesis (stock posts unit 0x13 x4 and others before PMGR; our power-only
   path uploads PMGR without the VOLT/CLK/VFE tables): handed to T-M5F (antigravity) as hardware evidence.
+
+**2026-12-08: hardware hold lifted (user decision).** VFIO lab runs are allowed again, including vfio-pci's own slot reset at
+guest start/stop (as in every lab run since 2026-12-05). The prohibition stands for resets we would trigger ourselves (sysfs
+reset/remove, setpci bridge resets), per AGENTS.md §2.
