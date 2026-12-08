@@ -137,6 +137,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-08: user decision: REA work goes to an available worker if any can take it (antigravity; pi only for non-binary analysis), otherwise the orchestrator does it itself instead of waiting.
+
 - 2026-12-08: **Claude back as orchestrator** (user woke it). pi's orchestration notes (Dec 6-7) committed as-is below. User decisions: VFIO lab runs allowed again (vfio-pci slot reset at VM start/stop is fine); pi may be used as a worker again (its earlier chat session 01a24bb7-bc8a-73df-ad0a-a54ae0ccb347 holds the Dec 6-7 context). antigravity out until ~2026-12-12 22:52 (guarded automation 38299044-5b9f-478c-8e97-27a05ead161a armed).
 
 - 2026-12-06 15:20: **orchestrator handed to pi** at the user's request (reports/gp106/ORCHESTRATOR-HANDOFF.md). Workers for pi-orchestrator: antigravity only (no pi, no claude). Claude stops dispatching until the user wakes it.
