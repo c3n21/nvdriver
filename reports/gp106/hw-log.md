@@ -291,3 +291,10 @@ reset/remove, setpci bridge resets), per AGENTS.md §2.
   idle value) for all 202 samples under load, while the SM probe measures 1506 MHz (before T-M2O: 892 MHz). The GP106 board
   clock conversion reads a source that does not follow the running GPC clock. Needs REA of 580's current-clock path
   (queued for antigravity / orchestrator). fp32 3724.8 GFLOPS, Gen3 h2d 9.98 / d2h 8.42 GB/s (within run-to-run spread).
+
+## 2026-12-08 T-M10F teardown candidate (gp106-upstream-sync 1a164125, module fb861517, vermagic 7.3.5-zen1)
+- Before: taint 10240, no D-state nvidia/qemu/vfio tasks, 01:00.0/.1 on vfio-pci. Gate: handoff section 4 passed on this commit (pi). Plan: rust arm with the standard regression modparams, then stress cycles=3 minutes=5 processes=2 with LAB_RMMOD_BUSY=1.
+- Run 1 `20261208-141539-rust-m10f-regress` (1a164125, module fb861517): PASS on host health and CUDA, but 1 NEW control diff vs the tlb611 baseline: GPU_GET_INFO_V2 index 0x3d (DMABUF_CAPABILITY) 0 -> 1. Cause: the upstream merge hard-codes 1. 580 `_nv029324rm` 0x5c8210 returns `os_dma_buf_enabled && !_nv030868rm(gpu)`; the proprietary module (the only one that runs Pascal) sets `os_dma_buf_enabled = NV_FALSE` [D], and the stock capture shows 0 [O]. Fixed in aedfe138 (0 on Pascal non-GP100; other GPUs unchanged) with a regression test.
+- Run 2 `20261208-142235-rust-m10f-regress2` (aedfe138, module ead2e43e): PASS, 16/162 known diffs, 0 new, 0x20801823 fixed; perf d2d 16.50 GB/s, kernel_copy 16.42 GB/s, fp32 3737 GFLOPS, h2d 10.96, d2h 9.41 GB/s.
+- Run 3 `20261208-142339-stress-m10f-stress` (aedfe138, LAB_STRESS cycles=3 minutes=5 processes=2, LAB_RMMOD_BUSY=1): PASS. 3/3 unbind+rmmod cycles; busy check: CUDA before and after passed, `rmmod` refused ("in use"), raw delete_module errno=11 (EWOULDBLOCK), binding and module unchanged; hint "GP10x runtime prevents module unload; unbind or use prepare_remove first" logged once per bind; clean final unbind+rmmod.
+- After: taint 10240, no D-state tasks.
