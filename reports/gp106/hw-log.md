@@ -284,3 +284,10 @@ reset/remove, setpci bridge resets), per AGENTS.md §2.
 - Result regress-1208: **PASS** (lab_report). taint 10240 -> 10240, host_after=ok. CUDA verified, fp32 3726.7 GFLOPS, SM probe
   1506.0 MHz, Gen3 h2d 11.08 / d2h 8.99 GB/s, kernel_copy 16.42 GB/s, 17/162 known control diffs (0 new), cuda_basic
   ioctl sequence equal to stock. Hardware validation resumed.
+
+## 2026-12-08 — m2o-check (rust, standard config), gp106/dev 3cda21eb (T-M2O merged)
+- Lab report PASS; taint 10240 -> 10240, host_after=ok. **0x20801823 index 3 now equals stock at Gen3** (control diffs
+  17 -> 16, the LNKCAP pair reported FIXED). **clocks.sm still wrong:** nvidia-smi now reports a constant 139 MHz (stock's
+  idle value) for all 202 samples under load, while the SM probe measures 1506 MHz (before T-M2O: 892 MHz). The GP106 board
+  clock conversion reads a source that does not follow the running GPC clock. Needs REA of 580's current-clock path
+  (queued for antigravity / orchestrator). fp32 3724.8 GFLOPS, Gen3 h2d 9.98 / d2h 8.42 GB/s (within run-to-run spread).

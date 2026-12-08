@@ -176,6 +176,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Queued
 
+- T-M2P (REA, antigravity or orchestrator): GP106 current SM clock for nvidia-smi clocks.sm. After T-M2O it reads a constant 139 MHz under load (probe 1506); derive 580's current GPC clock read (counter/NAFLL source and conversion) on HAL 0x20. Evidence: hw-log m2o-check.
+
 After the upstream audit (upstream-reuse-matrix.md), antigravity at its reset (~13:00), in order: T-M2M (MSI events, specs/T-M2M.md), T-M5C (power telemetry, specs/T-M5C.md), T-M7C (MCLK framework, specs/T-M7C.md); then resume T-M7B round 4 (task_f45518fb0252) and T-M5B4 (task_c9e653e700c8; partly superseded by T-M5C). pi (tooling only): resume T-M10A (task_128cff0bcac6).
 
 Trace-driven (captures 1 and 2 done 2026-12-06, reports/gp106/trace1-stock.md; traces in ~/nvdriver-ref/lab-results/20261206-010146-trace-stock-trace-1 and -010556-trace-stock-trace-2-modeset):
