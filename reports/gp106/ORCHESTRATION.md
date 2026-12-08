@@ -138,6 +138,7 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 ## Mode
 
 - 2026-12-08 afternoon: incremental upstream audit committed (a486a757). Merged T-M2O (3cda21eb; LNKCAP fixed on HW, clocks.sm 139 MHz open = T-M2P: nafll_coeff_to_1x_khz returns None for GP106 when the NAFLL post-divider is nonzero, and stock never reads 0x132a58 — it reads 0x1373a0/0x137198/0x131c2x etc. in smi_power), T-M9F display decoder (9ffd09be), T-M7B capture-13 oracle (cb234356), SEQ on the high-priority queue (341a117b). Running: pi T-M10F follow-up (ledger with /nix/store/x1499ix37pj8nmhnkjfgr6z1djanj94q-nvidia-kernel-modules-580.178.04-7.3.5 + teardown hazards; sync stays unpromoted); orchestrator sub-agent extending the 580 MCLK oracle to captures 14-16 (branch gp106-m7e-oracle).
+- 2026-12-08 evening: reviewed pi's T-M10F teardown spec (6bc7ca56) and approved implementation (msg_fba09b081f7a). Decisions: rmmod busy = the kernel's -EWOULDBLOCK on the held binding ref (one hint at pin acquisition, docs, no syscall hook); pin released only on clean retirement; AER freeze closes BAR/config admission before runtime_lock. Ledger stays BLOCKED (no linked nvidia-modeset.ko matching the .rodata+0x25ee0 66x72 layout locally); the imported upstream snapshot is kept, labelled not regenerated; no offset probing.
 
 - 2026-12-08: user decision: REA work goes to an available worker if any can take it (antigravity; pi only for non-binary analysis), otherwise the orchestrator does it itself instead of waiting.
 
