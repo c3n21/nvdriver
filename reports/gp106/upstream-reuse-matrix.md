@@ -63,3 +63,36 @@ authentication, hardware protections and the board's own limits (VBIOS 80/180/20
 3. **#515** DMA-BUF guard.
 4. ~~Clock reporting~~: withdrawn — 1708.5 MHz is stock's own static clock attribute (M2D parity), not the running clock.
 5. M5 sensor-only telemetry with #530's 0x2a serializer; then M6; M7 framework port in parallel with the builder REA.
+
+
+## Incremental audit, 2026-12-08
+
+Upstream master `fe8b8325` (fork behind by 235). Details: `upstream-audit/audit-1208.md` (PRs) and
+`upstream-audit/m7-fourway.md` (M7). Preserved: #554 (source repository deleted) as `refs/preserved/pr-554` and
+`~/nvdriver-ref/upstream-preserved/pr-554-abae3075.bundle`; volh GP107 commit as `refs/preserved/volh-365376dd`; nvgpu
+`mclk_gp106.c/.h` (OE4T linux-tegra-4.9 @30a11c940a50, MIT, sha256 `dc010e74…`) in `~/nvdriver-ref/upstream-preserved/`.
+
+| Candidate | Head / state | Decision | Why |
+|---|---|---|---|
+| volh `365376dd` (GP107 bidirectional GDDR5, d2d 4.8 -> 49.4 GB/s) | commit, MIT via repo | **reference (infrastructure template)** | [D] mmiotrace replay of 580.196.07 on another board, not a builder; drops display steps. Confirms the SEQ path works bidirectionally on Pascal GDDR5 |
+| nvgpu `mclk_gp106.c` (NVIDIA, MIT) | public source | **reference + semantic oracle; no data import** | [D] hard-coded SEQ scripts for boards pg418/pg419/pg419_8606580012 (LOW/MID/HIGH) in the same record format as ours; names `0x9a065c` as the FBIO shadow-bank selector; training-pattern upload is host-side once at init. Its scripts, pattern table and coefficients belong to other boards |
+| #554 GP104 (closed, repo deleted) | `abae3075` preserved | as before: framework template only | already ported in T-M7C; GP104 finding: switching after a cold boot needs one-time FB init and pattern programming first (applies: nvidia_rs always starts cold) |
+| #786 Pascal VBIOS clock reporting | `509ef85c` open, conflicting | **reject (reference)** | only static clock ratings; does not explain our 139 MHz clocks.sm |
+| #727 Pascal TLB ack | `93b74f93` open | **reject (duplicate)** | same wait as our #611 import (verified on hardware), without our error handling |
+| #612 RM worker lock contention | `8fba22be` open, CHANGES_REQUESTED | **import into the sync branch** | the gpu-nice worker runs on GP106; try-lock + own workqueue |
+| #568 cacheable sysmem + L2 | real head `1f412f30` | **hold** | 7 new Major review findings (2 apply single-GPU); not 580-derived |
+| #857 Blackwell display | `ee0ae4d5` | **reject** | Hopper/Blackwell-gated; Pascal EVO untouched |
+| #787 (merged `7c5777b4`) / #836 EDID modes | | **#787 with the next master sync; defer #836** | generic EDID parser; check the 3440x1440 mode is in a base-block timing |
+| #777 suspend-aware PCI/DMA (merged `2f380a06`) | | **only through a full master merge** | shared code reaching GP106; conflicts with our GP10x retirement/WPR unload in ~20 files |
+| #841 Semaphore Surface | `0b3b2c0f` | **reject for now** | stock CUDA on GP106 never uses class 0x00da |
+| #758 GP104 WPR composition | `aab894d7` | **defer** | refactors wpr_blob::compose_into used by our GP106 composer; require GP106 WPR byte-equality first |
+
+### M7 verdict (m7-fourway.md)
+The references do **not** replace the 580 builder: every board's scripts differ in PLL coefficients, timings, MRS values and
+per-FBP addressing. They do shrink the remaining work: script format, polls and timeouts are byte-identical; capture 13 = low->high
+(with first-switch training), 14 = P0 -> P2 (PLL-only; stock's CUDA 3802 MHz point), 15 = high->low, 16/11/12 = low-side retunes;
+host pre/post register steps match GP104/GP107/nvgpu. Two framework differences from stock to fix: queue (stock: HPQ 0x10a4a0;
+ours LPQ, gp106_mclk.rs:370) and request flag byte (stock 0x01 async; ours 0x00 sync, gp106_mclk.rs:193). Shortest path:
+(1) oracle completion step (stub transport with the captured reply, run stock _nv016027rm) so captures 14/15/16 run byte-exact;
+(2) log host pre/post register steps vs the trace; (3) oracle through the one-time init steps (shadow scripts, pattern RAM,
+initial training); (4) Rust port of this board's builder branch with byte tests; (5) queue/flag fix; (6) VFIO up/down run.

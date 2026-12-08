@@ -25,6 +25,9 @@ Updated 2026-12-08 by the orchestrator. Branch `gp106/dev`; full history in ORCH
 - Power telemetry (gp106_pmu_power=1): serializers byte-exact, but the PMU halts on the 0x26 SET (missing prerequisites; T-M5F report-only). Do not enable.
 - Upstream sync (T-M10E/T-M10F): candidate branch gp106-upstream-sync, being finished.
 
+## M7 plan after the 2026-12-08 audit
+See upstream-reuse-matrix.md (incremental audit): no other board's data imported; 580-builder oracle extended to captures 14/15/16 next (orchestrator REA), then the Rust builder.
+
 ## Open by milestone
 - M7 memory clock (largest gap: DRAM 11 % of stock): builder REA (T-M7B, round 4 pending) + framework (T-M7C).
 - M5 power telemetry (T-M5C), then M6 Boost 3.0 to ~1.9 GHz (fp32 gap).
