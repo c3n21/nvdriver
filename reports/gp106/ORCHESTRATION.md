@@ -137,6 +137,8 @@ Rules: do not re-dispatch to a worker that is RATE_LIMITED or QUOTA_EXHAUSTED be
 
 ## Mode
 
+- 2026-12-08 afternoon: incremental upstream audit committed (a486a757). Merged T-M2O (3cda21eb; LNKCAP fixed on HW, clocks.sm 139 MHz open = T-M2P: nafll_coeff_to_1x_khz returns None for GP106 when the NAFLL post-divider is nonzero, and stock never reads 0x132a58 — it reads 0x1373a0/0x137198/0x131c2x etc. in smi_power), T-M9F display decoder (9ffd09be), T-M7B capture-13 oracle (cb234356), SEQ on the high-priority queue (341a117b). Running: pi T-M10F follow-up (ledger with /nix/store/x1499ix37pj8nmhnkjfgr6z1djanj94q-nvidia-kernel-modules-580.178.04-7.3.5 + teardown hazards; sync stays unpromoted); orchestrator sub-agent extending the 580 MCLK oracle to captures 14-16 (branch gp106-m7e-oracle).
+
 - 2026-12-08: user decision: REA work goes to an available worker if any can take it (antigravity; pi only for non-binary analysis), otherwise the orchestrator does it itself instead of waiting.
 
 - 2026-12-08: **Claude back as orchestrator** (user woke it). pi's orchestration notes (Dec 6-7) committed as-is below. User decisions: VFIO lab runs allowed again (vfio-pci slot reset at VM start/stop is fine); pi may be used as a worker again (its earlier chat session 01a24bb7-bc8a-73df-ad0a-a54ae0ccb347 holds the Dec 6-7 context). antigravity out until ~2026-12-12 22:52 (guarded automation 38299044-5b9f-478c-8e97-27a05ead161a armed).
