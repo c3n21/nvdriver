@@ -37,6 +37,34 @@ impl FllScale {
     }
 }
 
+/// Decodes a NAFLL `COEFF` register into the 1x domain frequency in kHz.
+/// Only GP106 uses the board scale from VBIOS `C+0x10` [O] and `_nv020636rm`
+/// (`0x240280`) [D]; other chips retain the previous `ndiv * 7_500` conversion.
+pub const fn nafll_coeff_to_1x_khz(
+    raw: u32,
+    chip: Option<super::legacy_hal::chip::ChipId>,
+) -> Option<u32> {
+    use super::legacy_hal::chip::ChipId;
+
+    if (raw >> 20) == 0xbad || raw == u32::MAX {
+        return None;
+    }
+    let ndiv = (raw >> 4) & 0x1ff;
+    if ndiv < 40 || ndiv > 300 {
+        return None;
+    }
+    if matches!(chip, Some(ChipId::Gp106)) {
+        if ((raw >> 2) & 0x3) != 0 {
+            // PMU Falcon 0x23811's nonzero post-divider encoding is not derived.
+            return None;
+        }
+        // 405 MHz divided by the input divider (16) and by two for the 1x domain.
+        Some(ndiv * 405_000 / 32)
+    } else {
+        Some(ndiv * 7_500)
+    }
+}
+
 pub fn frequency_scale(
     group: &[u8],
     domain: u32,
@@ -482,5 +510,34 @@ mod tests {
         flls.serialize_group_to(&mut group).unwrap();
         let scale = frequency_scale(&group, 0x1000, Some(3)).unwrap();
         assert_eq!(scale.coefficient_mhz(96), 2430);
+    }
+
+    #[test]
+    fn nafll_coeff_uses_board_scale_only_on_gp106() {
+        use crate::gpu::legacy_hal::chip::ChipId;
+
+        let raw = 119u32 << 4;
+        let gp106 = Some(ChipId::Gp106);
+        assert_eq!(nafll_coeff_to_1x_khz(raw, gp106), Some(1_506_093));
+        assert_eq!(nafll_coeff_to_1x_khz(raw | (1 << 2), gp106), None);
+        for chip in [
+            None, // Includes GV100, outside the Maxwell/Pascal profile table.
+            Some(ChipId::Gp100),
+            Some(ChipId::Gp102),
+            Some(ChipId::Gp104),
+            Some(ChipId::Gp107),
+            Some(ChipId::Gp108),
+        ] {
+            assert_eq!(nafll_coeff_to_1x_khz(raw, chip), Some(892_500), "{chip:?}");
+            assert_eq!(
+                nafll_coeff_to_1x_khz(raw | (1 << 2), chip),
+                Some(892_500),
+                "{chip:?}"
+            );
+        }
+        for invalid in [39 << 4, 301 << 4, 0xbad0_0770, u32::MAX] {
+            assert_eq!(nafll_coeff_to_1x_khz(invalid, gp106), None);
+            assert_eq!(nafll_coeff_to_1x_khz(invalid, None), None);
+        }
     }
 }

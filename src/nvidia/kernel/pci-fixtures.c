@@ -1,4 +1,5 @@
 #define NV_RS_PCI_HOST_FIXTURE
+#define NV_RS_PCI_MOCK_MMIO_DWORDS (0x88100 / 4)
 #include "../../../kernel-open/nvidia/pci_adapter.c"
 #include <stdio.h>
 static struct pci_driver own={"nvidia_rs"},other={"nvidia"};
@@ -66,6 +67,26 @@ int main(void){
  lookup_device=NULL;
  u32 v=0xabcdef;CHECK(nv_rs_pci_read32(lease,1,&v)==-EINVAL&&v==0xabcdef);CHECK(nv_rs_pci_read32(lease,sizeof mmio,&v)==-ERANGE);
  CHECK(!nv_rs_pci_write32(lease,4,0x12345678));CHECK(!nv_rs_pci_read32(lease,4,&v)&&v==0x12345678);CHECK(!nv_rs_pci_flush32(lease,4,&v));
+ /* Live LNKCAP reads: GPU via BAR0 0x88000+pcie_cap+0x0c, upstream via config space. */
+ {
+  u32 cap=123;
+  CHECK(nv_rs_pci_read_gpu_lnkcap(NULL,&cap)==-EINVAL&&cap==0);
+  CHECK(nv_rs_pci_read_gpu_lnkcap(lease,NULL)==-EINVAL);
+  CHECK(nv_rs_pci_read_gpu_lnkcap(lease,&cap)==-ENOENT&&cap==0);
+  p.pcie_cap=0x78;mmio[0x88084/4]=0x00453d03;
+  CHECK(!nv_rs_pci_read_gpu_lnkcap(lease,&cap)&&cap==0x00453d03);
+  mmio[0x88084/4]=0x00454d03;
+  CHECK(!nv_rs_pci_read_gpu_lnkcap(lease,&cap)&&cap==0x00454d03);
+  struct pci_dev bridge={0};bridge.pcie_lnkcap=0x00300604;
+  CHECK(nv_rs_pci_read_upstream_lnkcap(lease,&cap)==-ENOENT&&cap==0);
+  p.upstream=&bridge;
+  CHECK(!nv_rs_pci_read_upstream_lnkcap(lease,&cap)&&cap==0x00300604);
+  bridge.disconnected=true;
+  CHECK(nv_rs_pci_read_upstream_lnkcap(lease,&cap)==-ENODEV&&cap==0);
+  bridge.disconnected=false;bridge.device_status_read_error=-EIO;
+  CHECK(nv_rs_pci_read_upstream_lnkcap(lease,&cap)==-EIO&&cap==0);
+  p.upstream=NULL;p.pcie_cap=0;
+ }
  CHECK(!nv_rs_pci_dma_acquire(lease,48));CHECK(!nv_rs_pci_dma_acquire(lease,48));CHECK(nv_rs_pci_negotiate_dma(lease,32)==-EBUSY);CHECK(nv_rs_pci_dma_acquire(lease,32)==-EBUSY);CHECK(p.dev.mask==((1ULL<<48)-1));
  nv_rs_pci_dma_release(lease);CHECK(nv_rs_pci_negotiate_dma(lease,32)==-EBUSY);nv_rs_pci_dma_release(lease);CHECK(!nv_rs_pci_negotiate_dma(lease,32));
  CHECK(nv_rs_pci_negotiate_dma(lease,0)==-EINVAL);CHECK(nv_rs_pci_negotiate_dma(lease,65)==-EINVAL);

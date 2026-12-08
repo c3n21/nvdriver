@@ -301,6 +301,18 @@ pub trait Engine {
         (u64::from(hi) << 32) | u64::from(lo)
     }
 
+    /// Reads live GPU `PCI_EXP_LNKCAP` for `0x20801823`/`0x20801802` index `0x3`
+    /// (`_nv039144rm`: BAR0 `0x88000 + pcie_cap + 0x0c`). Returns `None` if unavailable.
+    fn pcie_lnkcap(&mut self, _gpu: u32) -> Option<u32> {
+        None
+    }
+
+    /// Reads live upstream-bridge `PCI_EXP_LNKCAP` for `0x20801823`/`0x20801802` index `0x6`
+    /// (`_nv019472rm`: upstream bridge OS PCI config `pcie_cap + 0x0c`). Returns `None` if unavailable.
+    fn upstream_pcie_lnkcap(&mut self, _gpu: u32) -> Option<u32> {
+        None
+    }
+
     /// The dummy page of the zombie-subcontext workaround (`kfifoGetDummyPageMemDesc`,
     /// KernelFifo+0x470; one zeroed 4 KiB page of video memory made by KernelFifo
     /// PostLoad `_nv040427rm`): its physical address. Subcontext 0 of a channel in a

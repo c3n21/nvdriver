@@ -39,6 +39,11 @@ int nv_rs_pci_function_present(struct nv_rs_pci *pci, u32 domain, u32 bus,
  * or target ENODEV, PCI read failure EIO. A successful ffffffff is a value. */
 int nv_rs_pci_read_config32(struct nv_rs_pci *pci, u32 domain, u32 bus,
                            u32 slot, u32 function, u32 offset, u32 *value);
+/* Live PCI_EXP_LNKCAP reads for 0x20801823/0x20801802 indices 0x3 and 0x6:
+ * GPU reads BAR0 0x88000 + pcie_cap + 0x0c (_nv039144rm); upstream bridge reads
+ * OS PCI config pcie_cap + 0x0c (_nv019472rm). */
+int nv_rs_pci_read_gpu_lnkcap(struct nv_rs_pci *pci, u32 *value);
+int nv_rs_pci_read_upstream_lnkcap(struct nv_rs_pci *pci, u32 *value);
 int nv_rs_pci_bar2_map(struct nv_rs_pci *pci, u64 bytes);
 void nv_rs_pci_bar2_unmap(struct nv_rs_pci *pci);
 int nv_rs_pci_bar2_read32(struct nv_rs_pci *pci, u64 offset, u32 *value);

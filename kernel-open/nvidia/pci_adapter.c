@@ -461,6 +461,46 @@ unlock:
     mutex_unlock(&p->access);
     return error;
 }
+int nv_rs_pci_read_gpu_lnkcap(struct nv_rs_pci *p, u32 *value)
+{
+    int error = 0;
+    int cap;
+    u64 offset;
+    if (!value) return -EINVAL;
+    *value = 0;
+    if (!p) return -EINVAL;
+    mutex_lock(&p->access);
+    if (nv_rs_pci_is_removed(p)) { error = -ENODEV; goto unlock; }
+    cap = pci_pcie_cap(p->pdev);
+    if (cap <= 0) { error = -ENOENT; goto unlock; }
+    offset = 0x88000ULL + (u64)cap + 0x0cULL;
+    if (p->length < 4 || offset > p->length - 4) { error = -ERANGE; goto unlock; }
+    *value = readl(p->bar0 + offset);
+unlock:
+    mutex_unlock(&p->access);
+    return error;
+}
+int nv_rs_pci_read_upstream_lnkcap(struct nv_rs_pci *p, u32 *value)
+{
+    struct pci_dev *upstream;
+    u32 result = 0;
+    int error = 0;
+    if (!value) return -EINVAL;
+    *value = 0;
+    if (!p) return -EINVAL;
+    mutex_lock(&p->access);
+    if (nv_rs_pci_is_removed(p)) { error = -ENODEV; goto unlock; }
+    upstream = pci_upstream_bridge(p->pdev);
+    if (!upstream) { error = -ENOENT; goto unlock; }
+    if (pci_dev_is_disconnected(upstream)) { error = -ENODEV; goto unlock; }
+    if (pcie_capability_read_dword(upstream, PCI_EXP_LNKCAP, &result) != PCIBIOS_SUCCESSFUL)
+        error = -EIO;
+    else
+        *value = result;
+unlock:
+    mutex_unlock(&p->access);
+    return error;
+}
 static int nv_rs_pci_access(struct nv_rs_pci *p, u64 offset, u32 *value, bool write)
 {
     int error = 0;
