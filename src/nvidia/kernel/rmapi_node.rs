@@ -1980,17 +1980,9 @@ pub(crate) unsafe fn update_live_telemetry(
                 f.temp_celsius = 0;
             }
         }
+        let chip = f.legacy_chip_id();
         let read_nafll_khz = |reg: u64| -> Option<u32> {
-            let v = rd(reg);
-            if (v >> 20) == 0xbad || v == u32::MAX {
-                return None;
-            }
-            let ndiv = (v >> 4) & 0x1ff;
-            if (40..=300).contains(&ndiv) {
-                Some(ndiv * 7_500)
-            } else {
-                None
-            }
+            nv_rs_core::gpu::gp107_clock_fll::nafll_coeff_to_1x_khz(rd(reg), chip)
         };
         if let Some(khz) = read_nafll_khz(0x13_2a58) {
             f.live_gpc_khz = khz;
@@ -2001,8 +1993,10 @@ pub(crate) unsafe fn update_live_telemetry(
         if let Some(khz) = read_nafll_khz(0x13_6e58) {
             f.live_sys_khz = khz;
         }
-        if let Some(khz) = read_nafll_khz(0x13_6658) {
-            f.live_nvd_khz = khz;
+        if !matches!(chip, Some(nv_rs_core::gpu::legacy_hal::chip::ChipId::Gp106)) {
+            if let Some(khz) = read_nafll_khz(0x13_6658) {
+                f.live_nvd_khz = khz;
+            }
         }
         if mclk_khz >= 400_000 {
             f.live_mclk_khz = mclk_khz;

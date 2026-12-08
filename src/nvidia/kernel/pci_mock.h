@@ -20,6 +20,7 @@ typedef uint64_t resource_size_t;
 #define PCI_COMMAND_MASTER 0x04
 #define PCI_EXP_DEVSTA 0x0a
 #define PCI_EXP_DEVSTA_TRPND 0x20
+#define PCI_EXP_LNKCAP 0x0c
 #define U16_MAX UINT16_MAX
 #define PCI_BASE_CLASS_DISPLAY 3
 #define PCIBIOS_SUCCESSFUL 0
@@ -67,6 +68,9 @@ struct pci_dev {struct pci_driver *driver;unsigned int vendor,class,domain,bus,s
 bool pcie, pending_timeout;
 int command_read_error, device_status_read_error;
 u16 device_status;
+uint8_t pcie_cap;
+u32 pcie_lnkcap;
+struct pci_dev *upstream;
 #ifdef NV_RS_PCI_TEST_REBAR
 struct resource resource[6];
 #endif
@@ -185,6 +189,20 @@ static int pcie_capability_read_word(struct pci_dev *p, int where, u16 *value)
 {
     assert(where == PCI_EXP_DEVSTA);
     *value = p->device_status;
+    return p->device_status_read_error;
+}
+static int pci_pcie_cap(struct pci_dev *p)
+{
+    return p ? (int)p->pcie_cap : 0;
+}
+static struct pci_dev *pci_upstream_bridge(struct pci_dev *p)
+{
+    return p ? p->upstream : NULL;
+}
+static int pcie_capability_read_dword(struct pci_dev *p, int where, u32 *value)
+{
+    assert(where == PCI_EXP_LNKCAP);
+    *value = p->pcie_lnkcap;
     return p->device_status_read_error;
 }
 #ifdef NV_RS_PCI_MOCK_FALCON

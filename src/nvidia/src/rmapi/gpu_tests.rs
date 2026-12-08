@@ -9382,6 +9382,432 @@ fn gp106_short_name_wiring_gate() {
     );
 }
 
+#[test]
+fn gp106_m2o_live_controls() {
+    use crate::rmapi::channel::{
+        ContextBuffer, Engine, GrObject, Instance, KernelIds, Phase, RamfcPolicy, CONTEXT_BUFFERS,
+        RUNQUEUES,
+    };
+    use crate::rmapi::memory::NoOs;
+    use nv_rs_abi::NvStatus;
+
+    struct MockLiveLnkcapEngine {
+        gpu_lnkcap: Option<u32>,
+        upstream_lnkcap: Option<u32>,
+        gpu_reads: usize,
+        upstream_reads: usize,
+    }
+    impl Engine for MockLiveLnkcapEngine {
+        fn present(&self, _: u32) -> bool {
+            false
+        }
+        fn kernel_ids(&mut self, _: u32) -> KernelIds {
+            KernelIds {
+                channel_blocks: 0,
+                groups: 0,
+                channels: 0,
+            }
+        }
+        fn engine_runlist(&mut self, _: u32, _: u32) -> Option<u32> {
+            None
+        }
+        fn ramfc_policy(&mut self, _: u32) -> RamfcPolicy {
+            RamfcPolicy {
+                flag_3f9: false,
+                engine_mode_84c: None,
+                subdevice: 0,
+            }
+        }
+        fn timestamp(&mut self, _: u32) -> [u32; 2] {
+            [0, 0]
+        }
+        fn pcie_lnkcap(&mut self, _: u32) -> Option<u32> {
+            self.gpu_reads += 1;
+            self.gpu_lnkcap
+        }
+        fn upstream_pcie_lnkcap(&mut self, _: u32) -> Option<u32> {
+            self.upstream_reads += 1;
+            self.upstream_lnkcap
+        }
+        fn dummy_page(&mut self, _: u32) -> Option<u64> {
+            None
+        }
+        fn method_buffers_alloc(&mut self, _: u32, _: u32) -> Result<[u64; RUNQUEUES], NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn method_buffers_free(&mut self, _: u32, _: u32) {}
+        fn instance_alloc(&mut self, _: u32, _: u32) -> Result<Instance, NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn instance_free(&mut self, _: u32, _: u32, _: Instance) {}
+        fn instance_begin(&mut self, _: u32, _: Instance, _: Phase) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_end(&mut self, _: u32, _: Instance, _: Phase) {}
+        fn instance_flush(&mut self, _: u32, _: Instance) {}
+        fn instance_write64(&mut self, _: u32, _: Instance, _: u32, _: u64) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_zero(&mut self, _: u32, _: Instance, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_write(&mut self, _: u32, _: Instance, _: &[(u32, u32)]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn instance_modify(&mut self, _: u32, _: Instance, _: u32, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn userd_clear(&mut self, _: u32, _: u64, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn bind(&mut self, _: u32, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn enable(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn disable(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn channel_idle(&mut self, _: u32, _: u32) {}
+        fn unbind(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn channel_status(&mut self, _: u32, _: u32) -> u32 {
+            0
+        }
+        fn bus_flush(&mut self, _: u32) {}
+        fn runlist_flush(&mut self, _: u32) {}
+        fn runlist_begin(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_group(&mut self, _: u32, _: [u32; 4]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_channel(&mut self, _: u32, _: [u32; 4]) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn runlist_submit(&mut self, _: u32, _: u32) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn gr_object_alloc(&mut self, _: u32, _: &GrObject) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn gr_object_free(&mut self, _: u32, _: &GrObject) {}
+        fn timeslice_fields(&mut self, _: u32, _: u64) -> Result<(u8, u8), NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+        fn set_timeslice(&mut self, _: u32, _: Option<u32>, _: u32, _: u64) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn preempt_group(&mut self, _: u32, _: u32, _: bool, _: Option<u32>) -> NvStatus {
+            status::NOT_SUPPORTED
+        }
+        fn gr_context_buffers(
+            &mut self,
+            _: u32,
+            _: u32,
+            _: &mut [ContextBuffer; CONTEXT_BUFFERS],
+        ) -> Result<usize, NvStatus> {
+            Err(status::NOT_SUPPORTED)
+        }
+    }
+
+    // 1. Live LNKCAP at control time overrides probe-time cached Gen1 (0x0045_3d03 -> 0x0045_4d03).
+    let mut gpu = v100(0);
+    gpu.card.pci_info.device_id = 0x1c03;
+    let mut facts = GpuFacts::new(0x1360_00a1, 0x1c03_10de, 0, 0xa1);
+    facts.pcie_lnkcap = Some(0x0045_3d03);
+    facts.upstream_pcie_lnkcap = Some(0x0030_0604);
+    facts.live_gpc_khz =
+        crate::gpu::gp107_clock_fll::nafll_coeff_to_1x_khz(119u32 << 4, facts.legacy_chip_id())
+            .unwrap();
+    assert_eq!(facts.live_gpc_khz, 1_506_093);
+    gpu.facts = Some(facts);
+
+    let mut node = Box::new(Node::new());
+    node.gpus.add(gpu).unwrap();
+    node.gpu_open(0).unwrap();
+
+    let who = caller(0, false, 1);
+    let h_client = root(&mut node, &who);
+    let (rc, h_dev) = alloc(
+        &mut node,
+        &who,
+        h_client,
+        CLASS_DEVICE,
+        &device_block(h_client),
+    );
+    assert_eq!(rc, 0);
+    let (rc, h_sub) = alloc(&mut node, &who, h_dev, CLASS_SUBDEVICE, &[0u8; 4]);
+    assert_eq!(rc, 0);
+
+    let mut bus_v2 = [0u8; 420];
+    put(&mut bus_v2, 0, 2);
+    put(&mut bus_v2, 4, 0x3);
+    put(&mut bus_v2, 12, 0x6);
+    let mut req = [0u8; 0x20];
+    req[0..4].copy_from_slice(&h_client.to_le_bytes());
+    req[4..8].copy_from_slice(&h_sub.to_le_bytes());
+    req[8..12].copy_from_slice(&CMD_BUS_INFO_V2.to_le_bytes());
+    req[16..24].copy_from_slice(&0x1000u64.to_le_bytes());
+    req[24..28].copy_from_slice(&(bus_v2.len() as u32).to_le_bytes());
+    let mut engine = MockLiveLnkcapEngine {
+        gpu_lnkcap: Some(0x0045_4d03),
+        upstream_lnkcap: Some(0x0030_0603),
+        gpu_reads: 0,
+        upstream_reads: 0,
+    };
+    let mut nested = [0u8; 0];
+    let mut writes = UserWrites::new();
+    let call = Call {
+        caller: who,
+        escape: escape::RM_CONTROL,
+        control_node: true,
+    };
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(get(&req, 28), 0);
+    assert_eq!(get(&bus_v2, 8), 0x0045_4d03);
+    assert_eq!(get(&bus_v2, 16), 0x0030_0603);
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (1, 1));
+
+    // Unrelated indices issue zero live LNKCAP reads.
+    engine.gpu_reads = 0;
+    engine.upstream_reads = 0;
+    put(&mut bus_v2, 0, 2);
+    put(&mut bus_v2, 4, 0x0);
+    put(&mut bus_v2, 12, 0xf);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, 0));
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (0, 0));
+
+    // Single index 0x3 reads only GPU LNKCAP; single index 0x6 reads only upstream LNKCAP.
+    put(&mut bus_v2, 0, 1);
+    put(&mut bus_v2, 4, 0x3);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, 0));
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (1, 0));
+
+    put(&mut bus_v2, 4, 0x6);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, 0));
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (1, 1));
+
+    // Malformed params and an invalid earlier index issue zero reads.
+    engine.gpu_reads = 0;
+    engine.upstream_reads = 0;
+    put(&mut bus_v2, 0, 0);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, status::INVALID_ARGUMENT.0));
+    put(&mut bus_v2, 0, 2);
+    put(&mut bus_v2, 4, 0xdead_beef);
+    put(&mut bus_v2, 12, 0x3);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, status::INVALID_ARGUMENT.0));
+    // Pre-handler rejection in Server::control_with_version (short 2-byte V2 payload ->
+    // INVALID_ARGUMENT) and handler-side param-struct checks both issue zero reads.
+    let mut short_v2 = [0u8; 2];
+    req[24..28].copy_from_slice(&(short_v2.len() as u32).to_le_bytes());
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut short_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, status::INVALID_ARGUMENT.0));
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (0, 0));
+    assert_eq!(
+        bus_info_v2_with_caps(0, Some(0x0045_4d03), Some(0x0030_0604), &mut short_v2),
+        status::INVALID_PARAM_STRUCT
+    );
+    let short_v1 = [0u8; 8];
+    let mut v1_nested_small = [0u8; 8];
+    assert_eq!(
+        bus_info_v1_with_caps(
+            0,
+            Some(0x0045_4d03),
+            Some(0x0030_0604),
+            &short_v1,
+            &mut v1_nested_small,
+        ),
+        status::INVALID_PARAM_STRUCT
+    );
+
+    // CMD_BUS_INFO (v1): lazy read on 0x3, zero reads on list_ptr == 0.
+    let mut bus_v1 = [0u8; 16];
+    put(&mut bus_v1, 0, 1);
+    let mut bus_v1_nested = [0u8; 8];
+    put(&mut bus_v1_nested, 0, 0x3);
+    req[8..12].copy_from_slice(&CMD_BUS_INFO.to_le_bytes());
+    req[24..28].copy_from_slice(&(bus_v1.len() as u32).to_le_bytes());
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v1,
+        &mut bus_v1_nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, status::INVALID_ARGUMENT.0));
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (0, 0));
+    put(&mut bus_v1, 8, 0x2000);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut bus_v1,
+        &mut bus_v1_nested,
+        &mut writes,
+    );
+    assert_eq!((rc, get(&req, 28)), (0, 0));
+    assert_eq!(get(&bus_v1_nested, 4), 0x0045_4d03);
+    assert_eq!((engine.gpu_reads, engine.upstream_reads), (1, 0));
+
+    // Fallback to cached probe value when live read returns None.
+    req[8..12].copy_from_slice(&CMD_BUS_INFO_V2.to_le_bytes());
+    req[24..28].copy_from_slice(&(bus_v2.len() as u32).to_le_bytes());
+    put(&mut bus_v2, 0, 2);
+    put(&mut bus_v2, 4, 0x3);
+    put(&mut bus_v2, 12, 0x6);
+    let mut no_live = MockLiveLnkcapEngine {
+        gpu_lnkcap: None,
+        upstream_lnkcap: None,
+        gpu_reads: 0,
+        upstream_reads: 0,
+    };
+    put(&mut bus_v2, 8, 0);
+    put(&mut bus_v2, 16, 0);
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut no_live,
+        &call,
+        &mut req,
+        &mut bus_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(get(&req, 28), 0);
+    assert_eq!(get(&bus_v2, 8), 0x0045_3d03);
+    assert_eq!(get(&bus_v2, 16), 0x0030_0604);
+
+    // Non-GP106 devices retain probe-cached replies, including other GP10x chips.
+    for (boot0, device) in [
+        (0x1300_00a1, 0x15f8), // GP100
+        (0x1320_00a1, 0x1b06), // GP102
+        (0x1340_00a1, 0x1b80), // GP104
+        (0x1370_00a1, 0x1c82), // GP107
+        (0x1380_00a1, 0x1d01), // GP108
+        (0x1400_00a1, 0x1db6), // GV100
+    ] {
+        let mut other_node = Box::new(Node::new());
+        let mut other_gpu = v100(0);
+        other_gpu.card.pci_info.device_id = device;
+        let mut facts = GpuFacts::new(boot0, (u32::from(device) << 16) | 0x10de, 0, 0xa1);
+        facts.pcie_lnkcap = Some(0x0445_4103);
+        facts.upstream_pcie_lnkcap = Some(0x057a_3903);
+        other_gpu.facts = Some(facts);
+        other_node.gpus.add(other_gpu).unwrap();
+        other_node.gpu_open(0).unwrap();
+        let gc = root(&mut other_node, &who);
+        let (rc, gd) = alloc(&mut other_node, &who, gc, CLASS_DEVICE, &device_block(gc));
+        assert_eq!(rc, 0);
+        let (rc, gs) = alloc(&mut other_node, &who, gd, CLASS_SUBDEVICE, &[0u8; 4]);
+        assert_eq!(rc, 0);
+        let mut greq = req;
+        greq[0..4].copy_from_slice(&gc.to_le_bytes());
+        greq[4..8].copy_from_slice(&gs.to_le_bytes());
+        engine.gpu_reads = 0;
+        engine.upstream_reads = 0;
+        let rc = other_node.execute_full(
+            &mut NoOs,
+            &mut engine,
+            &call,
+            &mut greq,
+            &mut bus_v2,
+            &mut nested,
+            &mut writes,
+        );
+        assert_eq!((rc, get(&greq, 28)), (0, 0), "boot0={boot0:#x}");
+        assert_eq!(get(&bus_v2, 8), 0x0445_4103, "boot0={boot0:#x}");
+        assert_eq!(get(&bus_v2, 16), 0x057a_3903, "boot0={boot0:#x}");
+        assert_eq!((engine.gpu_reads, engine.upstream_reads), (0, 0));
+    }
+
+    // 2. 0x20809004 CLK_GET_INFO_V2 returns GPC2CLK = 2 * 1_506_093 = 3_012_186 kHz (50% = 1506 MHz).
+    let mut clk_v2 = [0u8; 1544];
+    put(&mut clk_v2, 4, 1);
+    put(&mut clk_v2, 12, 0x0000_1000); // GPC2CLK
+    req[8..12].copy_from_slice(&CMD_CLK_GET_INFO_V2.to_le_bytes());
+    req[24..28].copy_from_slice(&(clk_v2.len() as u32).to_le_bytes());
+    let rc = node.execute_full(
+        &mut NoOs,
+        &mut engine,
+        &call,
+        &mut req,
+        &mut clk_v2,
+        &mut nested,
+        &mut writes,
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(get(&req, 28), 0);
+    assert_eq!(get(&clk_v2, 8 + 0x08), 3_012_186);
+}
+
 /// Little-endian dword accessors for control parameter buffers in the tests below.
 fn put(params: &mut [u8], offset: usize, value: u32) {
     params[offset..offset + 4].copy_from_slice(&value.to_le_bytes());

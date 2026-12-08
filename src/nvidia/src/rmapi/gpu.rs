@@ -3012,6 +3012,15 @@ impl GpuFacts {
         let [architecture, implementation, _] = self.arch();
         architecture == 0x130 && implementation != 0
     }
+    /// Identifies the Maxwell/Pascal chip from the decoded PMC_BOOT_0 fields.
+    pub fn legacy_chip_id(&self) -> Option<crate::gpu::legacy_hal::chip::ChipId> {
+        let [architecture, implementation, _] = self.arch();
+        crate::gpu::legacy_hal::chip::profile_for_arch_impl(
+            (architecture >> 4) as u8,
+            implementation as u8,
+        )
+        .map(|profile| profile.id)
+    }
     /// Stores board-specific VBIOS P-state/VPState clocks and seeds live boot clocks.
     #[inline(never)]
     pub fn apply_vbios_clocks(&mut self, vc: VbiosClockInfo) {
@@ -3546,26 +3555,25 @@ fn perf_get_virtual_pstate_info_body(gpu: &GpuFacts, params: &mut [u8]) -> NvSta
     status::OK
 }
 
-fn bus_info_lookup_with_caps(
+fn bus_info_lookup_live(
     gpu_id: u32,
-    pcie_lnkcap: Option<u32>,
-    upstream_pcie_lnkcap: Option<u32>,
     idx: u32,
+    read_lnkcap: &mut dyn FnMut(u32) -> Option<u32>,
 ) -> Option<u32> {
     let domain = gpu_id >> 16;
     let bus = (gpu_id >> 8) & 0xff;
     let slot = gpu_id & 0xff;
     Some(match idx {
-        0x0 => 3,                                           // PCIe
-        0x2 => 0,                                           // CAPS
-        0x3 => pcie_lnkcap.unwrap_or(0x0445_4103),          // PCIE_GEN_INFO (`_nv039144rm`)
-        0x6 => upstream_pcie_lnkcap.unwrap_or(0x057a_3903), // PCIE_GPU_LINK_CAPS (`_nv019472rm`)
-        0x7 => 0x1103_0100,                                 // PCIE_GEN2_INFO
-        0xb => 5,                                           // PCIE_GPU_LINK_AER
-        0xf => bus,                                         // BUS_NUMBER
-        0x10 => slot,                                       // DEVICE_NUMBER
-        0x2c => domain,                                     // DOMAIN_NUMBER
-        0x2d => 0x0022_2000,                                // PCIE_LINK_WIDTH / SPEED
+        0x0 => 3,                                       // PCIe
+        0x2 => 0,                                       // CAPS
+        0x3 => read_lnkcap(0x3).unwrap_or(0x0445_4103), // PCIE_GEN_INFO (`_nv039144rm`)
+        0x6 => read_lnkcap(0x6).unwrap_or(0x057a_3903), // PCIE_GPU_LINK_CAPS (`_nv019472rm`)
+        0x7 => 0x1103_0100,                             // PCIE_GEN2_INFO
+        0xb => 5,                                       // PCIE_GPU_LINK_AER
+        0xf => bus,                                     // BUS_NUMBER
+        0x10 => slot,                                   // DEVICE_NUMBER
+        0x2c => domain,                                 // DOMAIN_NUMBER
+        0x2d => 0x0022_2000,                            // PCIE_LINK_WIDTH / SPEED
         _ => return None,
     })
 }
@@ -3595,14 +3603,33 @@ pub fn bus_info_v2_with_caps(
     upstream_pcie_lnkcap: Option<u32>,
     params: &mut [u8],
 ) -> NvStatus {
+    bus_info_v2_live(
+        gpu_id,
+        &mut |idx| match idx {
+            0x3 => pcie_lnkcap,
+            0x6 => upstream_pcie_lnkcap,
+            _ => None,
+        },
+        params,
+    )
+}
+
+#[inline(never)]
+fn bus_info_v2_live(
+    gpu_id: u32,
+    read_lnkcap: &mut dyn FnMut(u32) -> Option<u32>,
+    params: &mut [u8],
+) -> NvStatus {
+    if params.len() < 4 {
+        return status::INVALID_PARAM_STRUCT;
+    }
     let count = get(params, 0) as usize;
-    if count == 0 || count > 0x33 {
+    if count == 0 || count > 0x33 || 4 + 8 * count > params.len() {
         return status::INVALID_ARGUMENT;
     }
     for i in 0..count {
         let idx = get(params, 4 + 8 * i);
-        let Some(val) = bus_info_lookup_with_caps(gpu_id, pcie_lnkcap, upstream_pcie_lnkcap, idx)
-        else {
+        let Some(val) = bus_info_lookup_live(gpu_id, idx, read_lnkcap) else {
             return status::INVALID_ARGUMENT;
         };
         put(params, 8 + 8 * i, val);
@@ -3626,6 +3653,25 @@ pub fn bus_info_v1_with_caps(
     params: &[u8],
     nested: &mut [u8],
 ) -> NvStatus {
+    bus_info_v1_live(
+        gpu_id,
+        &mut |idx| match idx {
+            0x3 => pcie_lnkcap,
+            0x6 => upstream_pcie_lnkcap,
+            _ => None,
+        },
+        params,
+        nested,
+    )
+}
+
+#[inline(never)]
+fn bus_info_v1_live(
+    gpu_id: u32,
+    read_lnkcap: &mut dyn FnMut(u32) -> Option<u32>,
+    params: &[u8],
+    nested: &mut [u8],
+) -> NvStatus {
     if params.len() < 16 {
         return status::INVALID_PARAM_STRUCT;
     }
@@ -3636,8 +3682,7 @@ pub fn bus_info_v1_with_caps(
     }
     for i in 0..count {
         let idx = get(nested, 8 * i);
-        let Some(val) = bus_info_lookup_with_caps(gpu_id, pcie_lnkcap, upstream_pcie_lnkcap, idx)
-        else {
+        let Some(val) = bus_info_lookup_live(gpu_id, idx, read_lnkcap) else {
             return status::NOT_SUPPORTED;
         };
         put(nested, 8 * i + 4, val);
@@ -8001,19 +8046,30 @@ impl<const N: usize, A: RmAlloc> Objects for Bound<'_, N, A> {
                 };
                 gpu_info_v2_with_pdi_and_arch(pdi, gpu.is_pascal_non_gp100(), params)
             }
-            CMD_BUS_INFO => bus_info_v1_with_caps(
-                entry.gpu_id,
-                gpu.pcie_lnkcap,
-                gpu.upstream_pcie_lnkcap,
-                params,
-                self.nested,
-            ),
-            CMD_BUS_INFO_V2 => bus_info_v2_with_caps(
-                entry.gpu_id,
-                gpu.pcie_lnkcap,
-                gpu.upstream_pcie_lnkcap,
-                params,
-            ),
+            CMD_BUS_INFO | CMD_BUS_INFO_V2 => {
+                use crate::gpu::legacy_hal::chip::ChipId;
+
+                // The live read paths in m2o-controls.md were verified only on GP106.
+                let live = gpu.legacy_chip_id() == Some(ChipId::Gp106);
+                let gpu_id = entry.gpu_id;
+                let cached_gpu_lnkcap = gpu.pcie_lnkcap;
+                let cached_upstream_lnkcap = gpu.upstream_pcie_lnkcap;
+                let engine = &mut *self.engine;
+                let mut read_lnkcap = |idx: u32| match idx {
+                    0x3 if live => engine.pcie_lnkcap(gpu_id).or(cached_gpu_lnkcap),
+                    0x6 if live => engine
+                        .upstream_pcie_lnkcap(gpu_id)
+                        .or(cached_upstream_lnkcap),
+                    0x3 => cached_gpu_lnkcap,
+                    0x6 => cached_upstream_lnkcap,
+                    _ => None,
+                };
+                if method.id == CMD_BUS_INFO {
+                    bus_info_v1_live(gpu_id, &mut read_lnkcap, params, self.nested)
+                } else {
+                    bus_info_v2_live(gpu_id, &mut read_lnkcap, params)
+                }
+            }
             CMD_BIOS_INFO => crate::rmapi::nvml_ctrl::bios_info_v1_with_version(
                 gpu.bios_version,
                 gpu.bios_oem_version,

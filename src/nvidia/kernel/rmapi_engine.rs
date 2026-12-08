@@ -4302,6 +4302,27 @@ impl Engine for LiveEngine {
         0
     }
 
+    fn pcie_lnkcap(&mut self, _gpu: u32) -> Option<u32> {
+        unsafe extern "C" {
+            fn nv_rs_pci_read_gpu_lnkcap(pci: *mut core::ffi::c_void, value: *mut u32) -> i32;
+        }
+        let mut val = 0u32;
+        let rc = unsafe { nv_rs_pci_read_gpu_lnkcap(self.pci, &mut val) };
+        (rc == 0 && val != 0).then_some(val)
+    }
+
+    fn upstream_pcie_lnkcap(&mut self, _gpu: u32) -> Option<u32> {
+        unsafe extern "C" {
+            fn nv_rs_pci_read_upstream_lnkcap(
+                pci: *mut core::ffi::c_void,
+                value: *mut u32,
+            ) -> i32;
+        }
+        let mut val = 0u32;
+        let rc = unsafe { nv_rs_pci_read_upstream_lnkcap(self.pci, &mut val) };
+        (rc == 0 && val != 0).then_some(val)
+    }
+
     fn dummy_page(&mut self, _gpu: u32) -> Option<u64> {
         (self.dummy_page != 0).then_some(self.dummy_page)
     }
@@ -6134,6 +6155,14 @@ impl Engine for LiveEnginePool {
             Some(e) => e.ptimer_ns(gpu),
             None => 0,
         }
+    }
+
+    fn pcie_lnkcap(&mut self, gpu: u32) -> Option<u32> {
+        self.by_gpu_mut(gpu)?.pcie_lnkcap(gpu)
+    }
+
+    fn upstream_pcie_lnkcap(&mut self, gpu: u32) -> Option<u32> {
+        self.by_gpu_mut(gpu)?.upstream_pcie_lnkcap(gpu)
     }
 
     fn dummy_page(&mut self, gpu: u32) -> Option<u64> {
