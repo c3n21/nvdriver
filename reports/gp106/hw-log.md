@@ -298,3 +298,9 @@ reset/remove, setpci bridge resets), per AGENTS.md §2.
 - Run 2 `20261208-142235-rust-m10f-regress2` (aedfe138, module ead2e43e): PASS, 16/162 known diffs, 0 new, 0x20801823 fixed; perf d2d 16.50 GB/s, kernel_copy 16.42 GB/s, fp32 3737 GFLOPS, h2d 10.96, d2h 9.41 GB/s.
 - Run 3 `20261208-142339-stress-m10f-stress` (aedfe138, LAB_STRESS cycles=3 minutes=5 processes=2, LAB_RMMOD_BUSY=1): PASS. 3/3 unbind+rmmod cycles; busy check: CUDA before and after passed, `rmmod` refused ("in use"), raw delete_module errno=11 (EWOULDBLOCK), binding and module unchanged; hint "GP10x runtime prevents module unload; unbind or use prepare_remove first" logged once per bind; clean final unbind+rmmod.
 - After: taint 10240, no D-state tasks.
+
+## 2026-12-08 T-M10G A+B (gp106-upstream-sync 43955d61, vermagic 7.3.5-zen1)
+- Before: taint 10240, no D-state tasks. Gate: section 4 (pi) + module check passed (stack 1016). Plan: rust regression, then stress 3x5 with LAB_RMMOD_BUSY=1.
+- Run `20261208-150031-rust-m10g-regress` (43955d61): PASS, 16/162 known diffs, 0 new; perf d2d 16.51, kernel_copy 16.42 GB/s, fp32 3736 GFLOPS, h2d 11.95, d2h 9.64 GB/s.
+- Run `20261208-150126-stress-m10g-stress` (LAB_RMMOD_BUSY=1): PASS, 3/3 unbind+rmmod cycles, busy refusal errno=11 with CUDA passing before and after, clean final unload.
+- After: taint 10240, no D-state tasks.
