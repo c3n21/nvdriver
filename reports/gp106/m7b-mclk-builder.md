@@ -371,3 +371,118 @@ Verification in round 20: Trace 1 display check (`0x610000..0x61000c` and `33.0.
 not run: the harness stops at the `_nv016035rm` PMU transport boundary after capture 13.
 Next: a Rust builder for GP106 (`_nv020814rm` path, including this header) with an ignored board test that compares
 against capture 13, then capture 14 and the submission through the T-M7C framework.
+
+## Captures 14-16 (round 21)
+
+Scope: offline Unicorn emulation of stock 580.178.04 only (no hardware, no `/dev/nvidia*`).
+`tools/gp106/mclk_switch_oracle.py` now completes the host transaction after each post and issues the next request.
+It exits 0 only when every capture is exact.
+
+### Result per capture
+
+Each comparison is the emulated header plus script against the trace capture, byte for byte. The script-open record
+(op 0x14: `0x10200, 0x2b5f070`) is still prepended, for the reason given in "Capture 13 bit-exact".
+
+| capture | request to `_nv021141rm` (domain 5) | size / records | exact | diffs |
+|---|---|---|---|---|
+| 13 | 4004000 kHz | 0x488 B / 56 | True | none |
+| 14 | 3802000 kHz | 0x31c B / 45 | True | none |
+| 15 | 405000 kHz, first `_nv020814rm` call | 0x404 B / 40 | True | none |
+| 16 | 405000 kHz, second `_nv020814rm` call | 0x2c4 B / 36 | True | none |
+
+Posted payloads:
+- [E]/[T] The 0x20-byte FBQ payload matches the trace payload once the 12 header bytes are added to `+0x18`
+  (len 0x47c/0x310/0x3f8/0x2b8 vs 0x488/0x31c/0x404/0x2c4). `+0x1c` is 0x38 in all four.
+
+Completion:
+- [E] Every reply (from the trace, `msg[5]=0`, status 0) runs through stock `_nv016027rm` ->
+  `_nv056248rm` -> `_nv056251rm`.
+- [E] The script ends idle: `seq+0x3c=0`, `objseq+0x340=0`, `objseq+0x260=2`.
+- [E] Every `_nv021141rm` call returns 0.
+
+### How the requests were identified
+
+- [E]/[I] Capture 14 = 3802000 kHz. It is the exact request that reproduces the capture. That it is also stock's
+  target is an inference.
+- [D]/[E] Captures 15 and 16 are a single 405000 kHz request (VBIOS P8). 580 itself calls `_nv020814rm` twice within
+  one `_nv021141rm`:
+  - The first call has request flag `+0x13` bit 2 set (`+0x10` = 0x04000400). It skips the FBVDD GPIO change. This is
+    capture 15.
+  - The second call has `+0x10` = 0x400. It switches GPIO d630 (`_nv029982rm` func 0x19), gated by `[rbx+0x18a]&0x20`
+    and `[rbx+0x19c]>>3&3`, with `and [rbx+0x19c],~0x18` at 22e009 when `entry+0x13&4`. It also changes the
+    0x9a0604/0x9a0614/0x100778 timing. This is capture 16.
+- [E] 810000 kHz is ruled out: it gives REFMPLL 0x23b01, but the stock capture has 0x43b01.
+- [I] The values were found by trying requests, not by tuning script fields. No script byte is patched.
+
+### Stubs and shims (each replaces only transport or OS services)
+
+`_nv016035rm` itself runs stock, path B (`OBJPMU+0x8eb=0`, `+0x8ec!=0`). The following are provided or replaced:
+
+- **OBJPMU shell** at `GPU+0x2120`:
+  - `vt+0x410` returns a surface descriptor whose memdesc maps a shadow super-surface (0x210000 B at 0x60000000).
+  - `+0xf68` is the queue handle.
+  - `+0xb08` is a "ready" object: `vt+0x60` returns 1, and the sub-object has `+0x583=1`.
+  - These replace PMU state that StateInit/firmware boot would build.
+- **`_nv052565rm`** (super-surface FB sync):
+  - Direction 0 at 0x206f60 copies out the script.
+  - Direction 1 at 0x207660 writes the trace result slots for the current capture.
+- **`_nv052461rm`** (FBQ post): writes `cmd+0xc=0` and `cmd+4=0x1b`, as stock does [D], then records the payload and
+  script.
+- **`_nv052478rm`** (interrupt service: OBJINTR -> PMU ISR -> `_nv052433rm`) is replaced by the trace reply:
+  - It writes the 4 reply qwords read by stock from the queue element into `cmd`.
+  - It loads trace register reads up to the next post's time.
+  - It then enters stock `_nv016027rm(GPU, cmd, status)`.
+- **OBJTMR shim** at `GPU+0x1f60`: `+0x180` is a no-op delay (`_nv020714rm` 23e81c, 1000 ns).
+- The existing harness stubs are unchanged.
+
+Harness fixes:
+- `write_reg` used the wrong argument indices. It now takes `(GPU+0x4120, 0, 0, off, val)`.
+- Writes are applied to the register model only during a transition. Setup-time writes would otherwise overwrite trace
+  state; capture 13 diverged at d630/d638 until this was fixed.
+
+Result slots 0xa..0xd per capture [T]. Slots 0xa and 0xb are 0 in all four captures.
+
+| capture | slot 0xc | slot 0xd |
+|---|---|---|
+| 13 | 0x3dfa6800 | 0x3dfcf5e0 |
+| 14 | 0xa53fcf80 | 0xa5417d60 |
+| 15 | 0xfda8cb20 | 0xfdaadc00 |
+| 16 | 0xaecf80 | 0xb0dc40 |
+
+### Host register envelope vs trace 1 (34.39-37.81 s)
+
+Matches:
+- [E]/[T] The 0x9a0468/420/400/410/440/444 groups match.
+- [E]/[T] `0x625008=0` after the reply matches.
+
+Divergences, each traced to its input:
+- [E]/[D] **0x137300**: emulation writes 0x20000003, stock writes 0x20000103.
+  - Call path: `_nv020814rm` 22e121 -> `clock+0x4e0` (`_nv020785rm`) -> `clock+0x410` (`_nv021116rm`).
+  - `_nv021116rm` reads the per-domain source table `clock+0x1524+8*d`, which is 0. That raises A:4819 and falls back
+    to source 5 (`_nv020079rm` 2255e8: `and ah,0xfe; or 3`) instead of stock's source 6 (`|0x103`).
+  - The table is filled by `_nv020546rm` (`clock+0x408`, StateInit `_nv021152rm`), but only for domains in
+    `clock+0x14a0`, which is 0 in the harness.
+  - `clock+0x14a0` is set by the binders `_nv020150/152/153rm` (bound at `clock+0x140` by `_nv005865rm`) or by
+    `_nv020311rm`/`_nv019963rm`. Running 548/388/408 did not fill it.
+  - This does not affect the script.
+- [I] **0x132000** 0x98010002 -> 0x98010000 before capture 13: the write is missing because the trace overlay up to
+  t_post already includes stock's read after that write (34.536099). This comes from the method, not from the driver.
+- [E]/[D] **0x625008=2 arm and the display writes 0x6252xx/0x625248/625a48/626248/626a48** are missing.
+  - The writes are dropped by the IoAperture bounds assert A:7b2 in `_nv049615rm`, 4 times per build.
+  - Same root as the missing script-open header: the emulated OBJDISP has no active head.
+- [E] **0x900050/904050/908050 RMW**: the `_nv021141rm` call chain does not produce it. Its producer is unknown.
+- [E] A:334 at the first submission: `objseq+0x260` was 0 rather than 2, because the harness does not run
+  `_nv056279rm` from StateInit.
+- [T] The capture 14 build window contains about 12000 unrelated trace writes (CUDA init). The envelope compare there
+  covers only the key registers.
+
+### Remaining unknowns
+
+1. Contents of the `clock+0x14a0` domain mask and the source table at stock StateInit. Needed for 0x137300 bit 8.
+2. The producer of the 0x900050/904050/908050 RMW around each switch.
+3. Display state (active head, IoAperture size). Needed to emit the op 0x14 header and the 0x6252xx writes without
+   prepending them.
+4. Stock's actual target for capture 14. 3802000 kHz reproduces it exactly [E], but the caller's request was not
+   observed [I].
+
+Next: the Rust GP106 builder can now be checked against all four captures (13-16) with this oracle.
