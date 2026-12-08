@@ -152,7 +152,21 @@ def parse_edid_summary(edid: bytes) -> dict:
     return info
 
 
+def trace_accesses(path: str, bar0: int):
+    line_re = re.compile(r"^([RW])\s+\d+\s+([0-9.]+)\s+\d+\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)")
+    with open(path, "r", errors="replace") as stream:
+        for number, line in enumerate(stream, 1):
+            if match := line_re.match(line):
+                rw, ts, phys, value = match.groups()
+                yield number, rw, float(ts), int(phys, 16) - bar0, int(value, 16)
+
+
 def decode_trace(path: str, bar0: int):
+    return decode_accesses(trace_accesses(path, bar0))
+
+
+def decode_accesses(accesses):
+    """Decode (line number, R/W, timestamp, BAR0 offset, value) tuples."""
     # Per-port state
     ports = [
         {
@@ -169,78 +183,65 @@ def decode_trace(path: str, bar0: int):
     edid_chunks = []
     edid_offset = 0
 
-    line_re = re.compile(r"^([RW])\s+\d+\s+([0-9.]+)\s+\d+\s+(0x[0-9a-fA-F]+)\s+(0x[0-9a-fA-F]+)")
-    with open(path, "r", errors="replace") as f:
-        for line in f:
-            m = line_re.match(line)
-            if not m:
-                continue
-            rw = m.group(1)
-            ts = float(m.group(2))
-            reg_abs = int(m.group(3), 16)
-            val = int(m.group(4), 16)
+    for number, rw, ts, off, val in accesses:
+        if not AUX_BASE - 0x10 <= off < AUX_BASE - 0x10 + MAX_PORTS * AUX_STRIDE:
+            continue
 
-            off = reg_abs - bar0
-            if off < 0xD930 or off >= AUX_BASE + MAX_PORTS * AUX_STRIDE:
-                continue
+        # Map offset to port (data_out starts at 0xd930 = base - 0x10)
+        port, reg = divmod(off - (AUX_BASE - 0x10), AUX_STRIDE)
+        reg -= 0x10
+        p = ports[port]
 
-            # Map offset to port (data_out starts at 0xd930 = base - 0x10)
-            rel_base = off - 0xD930
-            port = rel_base // AUX_STRIDE
-            if port >= MAX_PORTS:
-                continue
-            reg = off - (AUX_BASE + port * AUX_STRIDE)
-            p = ports[port]
-
-            if rw == "W":
-                if -0x10 <= reg <= -0x04:
-                    p["data_out"][(reg + 0x10) // 4] = val
-                elif reg == 0x10:
-                    p["addr"] = val
-                elif reg == 0x14:
-                    p["ctrl"] = val
-                    if val & 0x10000:  # TRANSACTREQ
-                        cmd = (val >> 12) & 0xF
-                        req_len = (val & 0xF) + 1
-                        addr_only = bool(val & 0x100)
-                        data = pack_bytes(p["data_out"], req_len) if cmd in (0, 4, 8) and not addr_only else b""
-                        p["pending"] = {
-                            "ts": ts,
-                            "port": port,
-                            "cmd": cmd,
-                            "addr": p["addr"],
-                            "addr_only": addr_only,
-                            "req_len": req_len,
-                            "ctrl": val,
-                            "stat": None,
-                            "reply": None,
-                            "err": 0,
-                            "reply_len": 0,
-                            "data": data,
-                            "data_in_seen": 0,
-                        }
-                        p["last_done"] = None
-            else:  # R
-                if reg == 0x14:
-                    if p["pending"] is not None and (val & 0x10000) == 0:
-                        p["last_done"] = p["pending"]
-                        p["pending"] = None
-                        txns.append(p["last_done"])
-                elif reg == 0x18:
-                    target = p["last_done"] or p["pending"]
-                    if target is not None and target["stat"] is None:
-                        target["stat"] = val
-                        target["reply"] = (val >> 16) & 0xF
-                        target["err"] = (val >> 8) & 0xF
-                        target["reply_len"] = val & 0xFF
-                elif 0x00 <= reg <= 0x0C:
-                    idx = reg // 4
-                    p["data_in"][idx] = val
-                    if p["last_done"] is not None and p["last_done"]["cmd"] in (1, 5, 9):
-                        p["last_done"]["data_in_seen"] |= 1 << idx
-                        if p["last_done"]["data_in_seen"] == 0xF or idx == (p["last_done"]["reply_len"] - 1) // 4:
-                            n = p["last_done"]["reply_len"] or p["last_done"]["req_len"]
-                            p["last_done"]["data"] = pack_bytes(p["data_in"], n)
+        if rw == "W":
+            if -0x10 <= reg <= -0x04:
+                p["data_out"][(reg + 0x10) // 4] = val
+            elif reg == 0x10:
+                p["addr"] = val
+            elif reg == 0x14:
+                p["ctrl"] = val
+                if val & 0x10000:  # TRANSACTREQ
+                    cmd = (val >> 12) & 0xF
+                    req_len = (val & 0xF) + 1
+                    addr_only = bool(val & 0x100)
+                    data = pack_bytes(p["data_out"], req_len) if cmd in (0, 4, 8) and not addr_only else b""
+                    p["pending"] = {
+                        "line": number,
+                        "ts": ts,
+                        "port": port,
+                        "cmd": cmd,
+                        "addr": p["addr"],
+                        "addr_only": addr_only,
+                        "req_len": req_len,
+                        "ctrl": val,
+                        "stat": None,
+                        "reply": None,
+                        "err": 0,
+                        "reply_len": 0,
+                        "data": data,
+                        "data_in_seen": 0,
+                    }
+                    p["last_done"] = None
+        else:  # R
+            if reg == 0x14:
+                if p["pending"] is not None and (val & 0x10000) == 0:
+                    p["last_done"] = p["pending"]
+                    p["pending"] = None
+                    txns.append(p["last_done"])
+            elif reg == 0x18:
+                target = p["last_done"] or p["pending"]
+                if target is not None and target["stat"] is None:
+                    target["stat"] = val
+                    target["reply"] = (val >> 16) & 0xF
+                    target["err"] = (val >> 8) & 0xF
+                    target["reply_len"] = val & 0xFF
+            elif 0x00 <= reg <= 0x0C:
+                idx = reg // 4
+                p["data_in"][idx] = val
+                if p["last_done"] is not None and p["last_done"]["cmd"] in (1, 5, 9):
+                    p["last_done"]["data_in_seen"] |= 1 << idx
+                    if p["last_done"]["data_in_seen"] == 0xF or idx == (p["last_done"]["reply_len"] - 1) // 4:
+                        n = p["last_done"]["reply_len"] or p["last_done"]["req_len"]
+                        p["last_done"]["data"] = pack_bytes(p["data_in"], n)
 
     # Reassemble I2C EDID reads (0x50) with E-DDC segment (0x30)
     edid_seg = 0
