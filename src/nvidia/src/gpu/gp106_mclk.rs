@@ -367,7 +367,9 @@ pub fn submit_seq_via_fbq<S: pmu_fbq::Io>(
     }
     io.bus_flush()?;
 
-    let status = transport.execute(io, rpc)?;
+    // Stock 580 posts unit-0x02 SEQ commands on the high-priority command queue: on this board every SEQ
+    // post in stock trace 1 advances head 0x10a4a0 (trace1-stock.md, fbq_decode), while PMGR uses 0x10a4a4.
+    let status = transport.execute_on(io, pmu_fbq::Queue::High, rpc)?;
     if status != NvStatus::OK {
         return Err(status);
     }

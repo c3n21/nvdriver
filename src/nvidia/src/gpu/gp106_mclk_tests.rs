@@ -2,8 +2,8 @@ extern crate std;
 
 use super::*;
 use crate::gpu::pmu_fbq::{
-    self, Io as _, COMMAND_ELEMENT, ELEMENTS, LPQ_HEAD, LPQ_OFFSET, MESSAGE_ELEMENT, MSGQ_HEAD,
-    MSGQ_TAIL,
+    self, Io as _, COMMAND_ELEMENT, ELEMENTS, HPQ_OFFSET, LPQ_HEAD, LPQ_OFFSET, MESSAGE_ELEMENT,
+    MSGQ_HEAD, MSGQ_TAIL,
 };
 use crate::rmapi::channel::{Engine, NoEngine};
 use std::collections::BTreeMap;
@@ -106,6 +106,8 @@ struct MockFbqIo {
     reply_status: u8,
     reply_results: Vec<u32>,
     last_rpc: Vec<u8>,
+    /// Command-queue head register the last command was posted through.
+    last_head: u32,
     flushes: u32,
     poll_count: u32,
 }
@@ -124,6 +126,7 @@ impl MockFbqIo {
             reply_status,
             reply_results,
             last_rpc: Vec::new(),
+            last_head: 0,
             flushes: 0,
             poll_count: 0,
         }
@@ -154,9 +157,15 @@ impl pmu_fbq::Io for MockFbqIo {
 
     fn write32(&mut self, offset: u32, value: u32) -> Result<(), NvStatus> {
         self.registers.insert(offset, value);
-        if offset == LPQ_HEAD || offset == 0x0010_a4a4 {
+        let queue_base = match offset {
+            LPQ_HEAD | 0x0010_a4a4 => Some(LPQ_OFFSET),
+            0x0010_a4a0 => Some(HPQ_OFFSET),
+            _ => None,
+        };
+        if let Some(queue_base) = queue_base {
+            self.last_head = offset;
             let elem_idx = (value + ELEMENTS - 1) % ELEMENTS;
-            let elem_off = (LPQ_OFFSET + elem_idx * COMMAND_ELEMENT) as usize;
+            let elem_off = (queue_base + elem_idx * COMMAND_ELEMENT) as usize;
             let seq = self.surface[elem_off + 0xb];
             let rpc_len = 0x20usize;
             self.last_rpc = self.surface[elem_off + 0x14..elem_off + 0x14 + rpc_len].to_vec();
@@ -404,6 +413,8 @@ fn seq_rpc_rejects_async_01_in_fbq_and_accepts_sync_00() {
     assert_eq!(info.result_bytes(), 0x38);
     assert_eq!(sync_rpc[0], SEQ_RPC_FLAGS_SYNC);
     assert_eq!(sync_rpc[1], PMU_UNIT_SEQ);
+    // Stock posts SEQ on the high-priority queue (head 0x10a4a0), not the PMGR/low queue.
+    assert_eq!(io.last_head, 0x0010_a4a0);
     assert_eq!(
         u32::from_le_bytes(io.last_rpc[0x18..0x1c].try_into().unwrap()),
         info.script_bytes()
